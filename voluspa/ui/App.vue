@@ -25,7 +25,7 @@ import {
   ImageOff,
   LoaderCircle,
   ArrowUpRight,
-  SlidersHorizontal,
+  RefreshCw,
 } from "@lucide/vue";
 type Face = {
   name: string | null;
@@ -67,6 +67,14 @@ type State = {
     region: string;
     collection: string | null;
     rejected?: string;
+    bound: boolean;
+    rebuild: {
+      phase: string;
+      indexed: number;
+      total: number;
+      removed?: number;
+      error?: string;
+    } | null;
   } | null;
 };
 const tabs = [
@@ -384,6 +392,33 @@ function remove(url: string, message: string) {
       close();
     });
 }
+const rebuilding = computed(() =>
+  ["queued", "indexing", "cleaning"].includes(
+    state.value?.cloud?.rebuild?.phase || "",
+  ),
+);
+const referenceIds = computed(
+  () => state.value?.people.flatMap((p) => p.refs) || [],
+);
+const plan = ref<{ collection: string; refs: string[] }>();
+function previewRebuild() {
+  const collection = state.value?.cloud?.collection;
+  if (!collection || rebuilding.value) return;
+  plan.value = { collection, refs: [...referenceIds.value] };
+  open("rebuild");
+}
+function rebuild() {
+  const confirmed = plan.value;
+  if (!confirmed || rebuilding.value) return;
+  run(async () => {
+    await api(
+      "ui/aws/rebuild?collection=" + encodeURIComponent(confirmed.collection),
+      "POST",
+      confirmed.refs,
+    );
+    close();
+  });
+}
 function save() {
   run(async () => {
     await api("ui/display", "PUT", display.value);
@@ -669,6 +704,65 @@ function save() {
             {{ key }}<strong>{{ val }}</strong>
           </div>
         </section>
+        <section class="panel" v-if="state.cloud">
+          <h2>AWS collection</h2>
+          <p>
+            Rebuild from {{ referenceIds.length }} local reference photos. This
+            replaces all AWS face entries, including duplicates and unlinked
+            faces. Recognition waits while the rebuild runs.
+          </p>
+          <p v-if="!referenceIds.length">
+            Add a reference photo before rebuilding.
+          </p>
+          <p v-else-if="!state.cloud.bound && !rebuilding">
+            Connect to the configured collection first.
+          </p>
+          <template v-if="state.cloud.rebuild">
+            <div aria-live="polite">
+              <p
+                class="success"
+                v-if="state.cloud.rebuild.phase === 'complete'"
+              >
+                Last rebuild verified ·
+                {{ state.cloud.rebuild.indexed }} indexed ·
+                {{ state.cloud.rebuild.removed }} old entries removed
+              </p>
+              <p
+                class="alert"
+                v-else-if="state.cloud.rebuild.phase === 'failed'"
+              >
+                Rebuild failed ·
+                {{ state.cloud.rebuild.error?.replaceAll("_", " ") }}. Check the
+                sync status before retrying.
+              </p>
+              <p v-else>
+                {{
+                  state.cloud.rebuild.phase === "cleaning"
+                    ? "Verifying cleanup"
+                    : "Rebuilding"
+                }}
+                · {{ state.cloud.rebuild.indexed }} /
+                {{ state.cloud.rebuild.total }}
+              </p>
+            </div>
+          </template>
+          <button
+            type="button"
+            class="primary"
+            style="margin-top: 14px"
+            :disabled="
+              busy ||
+              rebuilding ||
+              !state.cloud.bound ||
+              !referenceIds.length ||
+              state.cloud.status === 'syncing'
+            "
+            @click="previewRebuild"
+          >
+            <component :is="rebuilding ? LoaderCircle : RefreshCw" />
+            {{ rebuilding ? "Rebuilding…" : "Rebuild AWS collection" }}
+          </button>
+        </section>
       </template>
     </template>
   </main>
@@ -682,13 +776,37 @@ function save() {
               ? original
                 ? "Edit person"
                 : "Add person"
-              : "Event details"
+              : modal === "rebuild"
+                ? "Rebuild AWS collection?"
+                : "Event details"
         }}
       </h2>
       <button aria-label="Close" :disabled="busy" @click="close()">
         <X />
       </button>
     </div>
+    <section v-if="modal === 'rebuild' && plan">
+      <p>
+        Collection <strong>{{ plan.collection }}</strong> ·
+        {{ state?.cloud?.region }}
+      </p>
+      <p>
+        Voluspa will upload
+        <strong>{{ plan.refs.length }} local face crops</strong> with fresh
+        UUIDs and verify them. AWS charges may apply.
+      </p>
+      <p>
+        All previous face entries in this collection will then be permanently
+        removed, including duplicates and unlinked faces. Local photos, profiles
+        and events stay intact.
+      </p>
+      <div class="row" style="margin-top: 20px">
+        <button :disabled="busy" @click="close()">Cancel</button>
+        <button class="primary" :disabled="busy || rebuilding" @click="rebuild">
+          Confirm rebuild
+        </button>
+      </div>
+    </section>
     <form v-if="modal === 'scan'" @submit.prevent="analyze">
       <label v-if="state?.cameras.length"
         >Source<select v-model="camera">

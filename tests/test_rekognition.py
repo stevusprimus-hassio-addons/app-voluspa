@@ -136,3 +136,77 @@ class RekognitionTests(unittest.TestCase):
         self.stub.add_response("create_collection", {"CollectionArn": "arn:aws:rekognition:eu-central-1:123456789012:collection/voluspa-new"},
                                {"CollectionId": "voluspa-new"})
         self.cloud.connect()
+
+    def prepare_rebuild(self):
+        ref = "a" * 32
+        self.cloud.settings["aws_collection_id"] = "voluspa-test"
+        arn = "arn:aws:rekognition:eu-central-1:123456789012:collection/voluspa-test"
+        self.stub.add_response("create_collection", {"CollectionArn": arn})
+        self.cloud.connect()
+        with self.store.db() as db:
+            db.execute("INSERT INTO refs VALUES(?,?,?)", (ref, "Local", b"sample"))
+        self.stub.add_response("describe_collection", {"CollectionARN": arn})
+        old = {"FaceId": "11111111-1234-1234-1234-123456789012", "ExternalImageId": ref}
+        orphan = {"FaceId": "22222222-1234-1234-1234-123456789012"}
+        self.stub.add_response("list_faces", {"Faces": [old, orphan]})
+        self.worker.request_rebuild("voluspa-test", [ref])
+        return ref, arn, old, orphan
+
+    def test_force_rebuild_and_restart(self):
+        ref, arn, old, orphan = self.prepare_rebuild()
+        with self.assertRaisesRegex(Exception, "409"):
+            self.worker.request_rebuild("voluspa-test", [ref])
+        new = {"FaceId": "33333333-1234-1234-1234-123456789012", "ExternalImageId": "b"*32}
+        self.stub.add_response("list_faces", {"Faces": [old, orphan, new]})
+        self.stub.add_response("delete_faces", {"DeletedFaces": [old["FaceId"], orphan["FaceId"]]},
+                               {"CollectionId": "voluspa-test", "FaceIds": [old["FaceId"], orphan["FaceId"]]})
+        self.stub.add_response("list_faces", {"Faces": [new]})
+        with patch("voluspa.rekognition.uuid.uuid4") as uid, patch.object(
+                self.cloud, "upload", return_value=new["FaceId"]):
+            uid.return_value.hex = new["ExternalImageId"]
+            self.worker.rebuild_gallery()
+        self.assertEqual(self.cloud.rebuild_status, dict(phase="complete", indexed=1, total=1, removed=2))
+        self.stub.add_response("describe_collection", {"CollectionARN": arn})
+        self.stub.add_response("list_faces", {"Faces": [new]})
+        self.cloud.aliases = {}
+        self.worker.sync_gallery()
+        self.assertEqual(self.cloud.index, {ref:new["FaceId"]})
+        self.stub.add_response("search_faces_by_image", {"FaceMatches":[{"Face":new,"Similarity":99.9}]})
+        match, _, _ = self.cloud.search(self.blank, dict(x=90,y=90,width=80,height=80), {ref:("Local",0)})
+        self.assertEqual(match["name"], "Local")
+
+    def test_rebuild_rollback(self):
+        ref, _, old, orphan = self.prepare_rebuild()
+        new = {"FaceId":"33333333-1234-1234-1234-123456789012", "ExternalImageId":"b"*32}
+        self.stub.add_response("list_faces", {"Faces": [old, orphan, new]})
+        self.stub.add_response("delete_faces", {"DeletedFaces":[new["FaceId"]]},
+                               {"CollectionId":"voluspa-test","FaceIds":[new["FaceId"]]})
+        with patch("voluspa.rekognition.uuid.uuid4") as uid, patch.object(
+                self.cloud, "upload", side_effect=TimeoutError()):
+            uid.return_value.hex = new["ExternalImageId"]
+            self.worker.rebuild_gallery()
+        self.assertEqual(self.cloud.rebuild_status["phase"], "failed")
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM aws_aliases").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT id FROM refs").fetchone()[0], ref)
+
+    def test_rebuild_guards(self):
+        self.cloud.bound = True
+        self.cloud.collection = "voluspa-test"
+        for name, ids in [("voluspa-test", []), ("voluspa-test", ["missing"]), ("wrong", [])]:
+            with self.assertRaisesRegex(Exception, "409"):
+                self.worker.request_rebuild(name, ids)
+
+    def test_collection_arn_prefix_and_account_guard(self):
+        arn = "aws:rekognition:eu-central-1:123456789012:collection/voluspa-test"
+        self.cloud.settings["aws_collection_id"] = "voluspa-test"
+        self.stub.add_response("create_collection", {"CollectionArn": arn})
+        self.cloud.connect()
+        self.stub.add_response("describe_collection", {"CollectionARN": "arn:" + arn})
+        self.cloud.connect(existing_only=True)
+        self.assertTrue(self.cloud.bound)
+        other = "arn:" + arn.replace("123456789012", "123456789013")
+        self.stub.add_response("describe_collection", {"CollectionARN": other})
+        with self.assertRaisesRegex(CloudError, "aws_collection_mismatch"):
+            self.cloud.connect(existing_only=True)
+        self.assertFalse(self.cloud.bound)

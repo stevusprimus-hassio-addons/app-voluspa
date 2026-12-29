@@ -78,8 +78,15 @@ def install(app: FastAPI, worker, ready, decode):
                     storage=store.limit // 1024**2,
                     provider="aws" if worker.cloud else "local", detection=worker.detection,
                     cloud=dict(status=worker.cloud.status, region=worker.cloud.region,
+                               bound=worker.cloud.bound, rebuild=worker.cloud.rebuild_status,
                                collection=worker.cloud.collection, rejected=worker.cloud.rejected) if worker.cloud else None,
                     threshold=worker.cloud.threshold if worker.cloud else worker.settings.get("threshold", .5))
+
+    @app.post("/ui/aws/rebuild", status_code=202)
+    def rebuild(collection: str, refs: list[str]):
+        ready()
+        worker.request_rebuild(collection, refs)
+        return {"status": "queued"}
 
     @app.put("/ui/display")
     def display(value: Display):

@@ -58,6 +58,41 @@ class Worker:
         self.cloud = Rekognition(store, settings) if settings.get("provider") == "aws" else None
         self.detection = settings.get("detection_threshold", .85)
         self.next_sync = 0.
+        self.rebuild_request = None
+
+    def request_rebuild(self, collection, refs):
+        if not self.cloud:
+            raise HTTPException(409, "AWS recognition is disabled")
+        if not self.lock.acquire(blocking=False):
+            raise HTTPException(409, "Gallery busy. Try again shortly.")
+        try:
+            if self.rebuild_request is not None or not self.cloud.bound or collection != self.cloud.collection:
+                raise HTTPException(409, "Collection unavailable or already rebuilding")
+            with self.store.db() as db:
+                current = sorted(row[0] for row in db.execute("SELECT id FROM refs"))
+            if not current or sorted(refs) != current:
+                raise HTTPException(409, "Gallery empty or changed. Refresh and retry.")
+            self.cloud.rebuild_status = dict(phase="queued", indexed=0, total=len(current))
+            self.rebuild_request = current
+        finally:
+            self.lock.release()
+
+    def rebuild_gallery(self):
+        with self.lock:
+            self.cloud.status = "rebuilding"
+            progress = self.cloud.rebuild_status
+            progress["phase"] = "indexing"
+            try:
+                self.cloud.rebuild(self.engine, decode, self.rebuild_request)
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, CloudError) else "aws_rebuild_failed"
+                LOG.warning("Rekognition rebuild failed (%s)", type(exc).__name__)
+                progress.update(phase="failed", error=reason)
+                # Reconcile against the last committed mapping before serving results.
+                self.cloud.status = "pending"
+                self.next_sync = 0.
+            finally:
+                self.rebuild_request = None
 
     def gallery_changed(self):
         if self.cloud:
@@ -201,6 +236,8 @@ class Worker:
         sweep = 0
         try:
             while not self.stop.is_set():
+                if self.rebuild_request is not None:
+                    self.rebuild_gallery()
                 if self.cloud and self.cloud.status != "synced" and time.monotonic() >= self.next_sync:
                     self.sync_gallery()
                 with self.store.db() as db:

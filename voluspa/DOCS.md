@@ -145,3 +145,11 @@ Replace the account number and region. [AWS permissions reference](https://docs.
   ]
 }
 ```
+
+## Rebuild the AWS collection
+
+In **Voluspa → Settings → AWS collection**, select **Rebuild AWS collection**. Check the collection ID, region and local reference count before selecting **Confirm rebuild**. Use this only for the collection dedicated to this installation. Every previous AWS face in it will be removed, even if it has no external ID. The collection ID, local photos, tags, profiles and event history stay the same. No extra IAM permissions are needed.
+
+The app queues the job, pauses recognition and sends one freshly encoded crop per local reference with a new UUID. AWS charges may apply. It checks the complete remote inventory before switching the saved UUID mapping, removes the previous entries and verifies the final inventory. Settings shows progress and the last result until the app restarts. An empty local gallery, a changed reference list or an unverified collection blocks a rebuild.
+
+If staging fails, Voluspa attempts to discard only this attempt’s uploads. After the UUID switch, it keeps the new mapping even if cleanup fails. Normal sync reconciles against the committed mapping on failure or restart. If unlinked entries still prevent synchronization, check the collection and retry the rebuild. Never share a collection between installations.
