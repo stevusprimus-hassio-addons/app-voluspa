@@ -144,3 +144,32 @@ class API(unittest.TestCase):
                 self.assertEqual(c.get("/ui/image/ref/"+ref).status_code, 200)
                 self.assertEqual(c.delete("/ui/ref/"+ref).status_code, 200)
             self.assertFalse(c.get("/ui/state").json()["people"])
+
+    @unittest.skipUnless(os.getenv("VOLUSPA_TEST_IMAGE"), "Set VOLUSPA_TEST_IMAGE")
+    def test_comparison_history(self):
+        image = Path(os.environ["VOLUSPA_TEST_IMAGE"]).read_bytes()
+        with TestClient(create_app(self.root, httpx.MockTransport(self.core)),
+                        client=("172.30.32.2", 1234), headers={"X-Voluspa": "1"}) as c:
+            until(lambda: c.get("/ready").is_success)
+            for name in ("One", "One", "Two"):
+                self.assertEqual(c.post("/v1/references?name="+name, content=image).status_code, 201)
+            key = c.post("/v1/recognize?request_id=rank", content=image).json()["event_id"]
+            until(lambda: self.events)
+            self.assertNotIn("scores", self.events[0]["faces"][0])
+            self.assertIsNone(self.events[0]["faces"][0]["name"])
+            path = "/ui/comparisons/"+key
+            saved = c.get(path).json()
+            self.assertTrue(saved["original"])
+            report = saved["reports"][0]
+            self.assertEqual(report["reason"], "margin")
+            self.assertEqual([r["photo"] for r in report["scores"]], [1, 2, 1])
+            c.delete("/ui/ref/"+report["scores"][-1]["ref"])
+            self.assertEqual(c.get(path).json(), saved)
+            import sqlite3
+            with sqlite3.connect(self.root / "voluspa.db") as db:
+                db.execute("DELETE FROM comparisons WHERE event=?", (key,))
+            live = c.get(path).json()
+            self.assertFalse(live["original"])
+            self.assertEqual(live["reports"][0]["reason"], "accepted")
+            self.assertEqual(len(live["reports"][0]["scores"]), 2)
+            self.assertIsNone(c.get("/v1/events/"+key).json()["faces"][0]["name"])

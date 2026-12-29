@@ -5,23 +5,33 @@ import numpy as np
 from .weights import model
 
 
-def identify(vector, gallery, threshold=0.5, margin=0.05):
-    """Compare normalized vectors. Only distinct identities compete for margin."""
+def compare(vector, gallery, threshold=0.5, margin=0.05):
+    """Rank individual references, then apply the margin across people only."""
     if not 0 <= threshold <= 1 or not 0 <= margin <= 2:
         raise ValueError("Invalid cosine threshold or margin")
-    scores = sorted(
-        ((max(float(vector @ ref) for ref in refs), person)
-         for person, refs in gallery.items() if refs),
-        reverse=True,
-    )
-    if not scores:
-        return {"name": None, "similarity": None}
-    best, name = scores[0]
-    if best < threshold or (len(scores) > 1 and (
-        best == scores[1][0] or best - scores[1][0] < margin
-    )):
-        name = None
-    return {"name": name, "similarity": round(max(-1., min(1., best)), 6)}
+    scores = [
+        (float(vector @ ref), person, index)
+        for person, refs in gallery.items() for index, ref in enumerate(refs)
+    ]
+    scores.sort(key=lambda item: item[0], reverse=True)
+    name = best = None
+    reason = "empty"
+    if scores:
+        best, person, _ = scores[0]
+        other = next((score for score, owner, _ in scores if owner != person), None)
+        if best < threshold:
+            reason = "threshold"
+        elif other is not None and (best == other or best - other < margin):
+            reason = "margin"
+        else:
+            name = person
+            reason = "accepted"
+    match = {"name": name, "similarity": None if best is None else round(max(-1., min(1., best)), 6)}
+    return match, scores, reason
+
+
+def identify(vector, gallery, threshold=0.5, margin=0.05):
+    return compare(vector, gallery, threshold, margin)[0]
 
 
 class Engine:
