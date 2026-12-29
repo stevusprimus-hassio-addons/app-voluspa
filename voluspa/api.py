@@ -1,0 +1,223 @@
+import io
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import cv2
+import httpx
+import numpy as np
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from PIL import Image, ImageOps
+
+from .recognition import Engine
+from .storage import Store
+
+LIMIT = 8 * 1024**2
+LOG = logging.getLogger("uvicorn.error")
+
+
+def decode(data):
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG", "PNG"]) as im:
+            if min(im.size) < 32 or im.width * im.height > 12000000 or max(im.size) > 8192:
+                raise HTTPException(422, "Unsupported image dimensions")
+            return cv2.cvtColor(np.asarray(ImageOps.exif_transpose(im).convert("RGB")),
+                                cv2.COLOR_RGB2BGR)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as err:
+        raise HTTPException(422, "Invalid JPEG or PNG") from err
+
+
+async def upload(request):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > LIMIT:
+            raise HTTPException(413, "Maximum upload is 8 MiB")
+        data.extend(chunk)
+    await run_in_threadpool(decode, data)
+    return bytes(data)
+
+
+class Worker:
+    def __init__(self, store, settings, client):
+        self.store = store
+        self.settings = settings
+        self.client = client
+        self.ready = threading.Event()
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+
+    def enroll(self, name, data):
+        if not name.strip() or len(name) > 80:
+            raise HTTPException(422, "Invalid name")
+        key = uuid.uuid4().hex
+        with self.lock:
+            faces = list(self.engine.extract(decode(data)))
+            if len(faces) != 1:
+                raise HTTPException(422, "Exactly one face required")
+            with self.store.db() as db:
+                db.execute("INSERT INTO refs VALUES(?,?,?)", (key, name.strip(), data))
+            self.engine.gallery.setdefault(name.strip(), []).append(faces[0][1])
+        return {"reference_id": key}
+
+    def snapshot(self, camera):
+        if not self.client or camera not in self.settings.get("cameras", []):
+            raise HTTPException(403)
+        data = bytearray()
+        with self.client.stream("GET", f"camera_proxy/{camera}") as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes():
+                if len(data) + len(chunk) > LIMIT:
+                    raise HTTPException(413)
+                data.extend(chunk)
+        return bytes(data)
+
+    def process(self, row):
+        start = time.monotonic()
+        result = dict(schema_version=1, event_id=row["id"], source=row["source"],
+                      request_id=row["request_id"], created=row["created"], faces=[])
+        try:
+            data = row["image"]
+            if data is None:
+                data = self.snapshot(row["source"])
+                with self.store.db() as db:
+                    self.store.prune(db, len(data))
+                    db.execute("UPDATE events SET image=? WHERE id=?", (data, row["id"]))
+            image = decode(data)
+            with self.lock:
+                faces = self.engine.recognize(image, self.settings.get("threshold", .5),
+                                              self.settings.get("margin", .05))
+            for face in faces:
+                score = face["similarity"]
+                face["confidence"] = None if score is None else round(100 * max(0, score))
+            result.update(status="completed", faces=faces,
+                          image=dict(width=image.shape[1], height=image.shape[0]))
+        except httpx.TimeoutException:
+            result.update(status="failed", error="camera_timeout")
+        except httpx.HTTPError:
+            result.update(status="failed", error="camera_unavailable")
+        except HTTPException as error:
+            result.update(status="failed", error=f"input_{error.status_code}")
+        except Exception:
+            LOG.exception("Inference failed")
+            result.update(status="failed", error="inference_failed")
+        result["duration_ms"] = round((time.monotonic() - start) * 1000)
+        with self.store.db() as db:
+            db.execute("UPDATE events SET result=?,notify=? WHERE id=?",
+                       (json.dumps(result), time.time() if self.client else None, row["id"]))
+
+    def publish(self, row):
+        retry = None
+        try:
+            self.client.post("events/voluspa_result", json=json.loads(row["result"])).raise_for_status()
+        except httpx.HTTPError:
+            LOG.warning("Core event delivery failed, retry scheduled")
+            retry = time.time() + min(300, 2 ** min(row["attempts"], 9))
+        with self.store.db() as db:
+            db.execute("UPDATE events SET notify=?,attempts=attempts+1 WHERE id=?", (retry, row["id"]))
+
+    def run(self):
+        self.engine = Engine()
+        with self.store.db() as db:
+            for row in db.execute("SELECT * FROM refs"):
+                self.engine.enroll(row["name"], decode(row["image"]))
+        self.ready.set()
+        sweep = 0
+        try:
+            while not self.stop.is_set():
+                with self.store.db() as db:
+                    if time.monotonic() >= sweep:
+                        self.store.prune(db)
+                        db.execute("PRAGMA incremental_vacuum(256)")
+                        sweep = time.monotonic() + 300
+                    job = db.execute("SELECT * FROM events WHERE result IS NULL ORDER BY created LIMIT 1").fetchone()
+                    notice = db.execute("SELECT id,result,attempts FROM events WHERE notify<=? ORDER BY notify LIMIT 1",
+                                        (time.time(),)).fetchone()
+                if job:
+                    self.process(job)
+                if notice:
+                    self.publish(notice)
+                if not job and not notice:
+                    self.stop.wait(.1)
+        finally:
+            self.ready.clear()
+
+
+def create_app(directory=None, transport=None):
+    root = Path(directory or os.getenv("VOLUSPA_DATA", "/data"))
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    file = root / "options.json"
+    settings = json.loads(file.read_text()) if file.exists() else {}
+    key = settings.get("api_key") or os.getenv("VOLUSPA_API_KEY", "")
+    if len(key) < 24 or not key.isascii() or not key.isprintable():
+        raise RuntimeError("Configure api_key with at least 24 printable ASCII characters")
+    store = Store(root / "voluspa.db", settings.get("retention_days", 7), settings.get("storage_mb", 512))
+    token = os.getenv("SUPERVISOR_TOKEN")
+    client = httpx.Client(base_url="http://supervisor/core/api/", trust_env=False,
+                          headers={"Authorization": f"Bearer {token}"}, timeout=8,
+                          transport=transport) if token else None
+    worker = Worker(store, settings, client)
+    thread = threading.Thread(target=worker.run, daemon=True)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        thread.start()
+        try:
+            yield
+        finally:
+            worker.stop.set()
+            thread.join(18)
+            if client:
+                client.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get("/health")
+    def health():
+        if not thread.is_alive():
+            raise HTTPException(503, "Worker stopped")
+        return {"status": "alive"}
+
+    @app.get("/ready")
+    def ready():
+        if not worker.ready.is_set():
+            raise HTTPException(503, "Worker unavailable")
+        return {"status": "ready"}
+
+    async def auth(request: Request):
+        if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
+                                      f"Bearer {key}".encode()):
+            raise HTTPException(401, "Invalid API key")
+        ready()
+
+    @app.post("/v1/references", dependencies=[Depends(auth)], status_code=201)
+    async def reference(request: Request, name: str):
+        return await run_in_threadpool(worker.enroll, name, await upload(request))
+
+    @app.post("/v1/recognize", dependencies=[Depends(auth)], status_code=202)
+    async def recognize(request: Request, request_id: str, camera: str | None = None):
+        if not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", request_id):
+            raise HTTPException(422, "Invalid request ID")
+        if camera is not None:
+            if not re.fullmatch(r"camera\.[a-z0-9_]+", camera) or camera not in settings.get("cameras", []):
+                raise HTTPException(403, "Camera not allowed")
+            if not client:
+                raise HTTPException(503, "Core unavailable")
+            data = None
+        else:
+            data = await upload(request)
+        event_id = await run_in_threadpool(store.submit, request_id, camera or "upload", data)
+        return dict(event_id=event_id, request_id=request_id)
+
+    @app.get("/v1/events/{event_id}", dependencies=[Depends(auth)])
+    def result(event_id: str):
+        return store.get(event_id)
+
+    return app

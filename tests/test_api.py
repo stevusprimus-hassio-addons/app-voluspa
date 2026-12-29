@@ -1,0 +1,105 @@
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import cv2
+import httpx
+import numpy as np
+from fastapi.testclient import TestClient
+
+from voluspa.api import create_app
+from voluspa.storage import Store
+
+
+def until(fn):
+    for _ in range(150):
+        value = fn()
+        if value:
+            return value
+        time.sleep(.04)
+    raise AssertionError("Timed out")
+
+
+class API(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        key = "test" * 8
+        self.headers = {"Authorization": f"Bearer {key}"}
+        (self.root / "options.json").write_text(json.dumps({
+            "api_key": key, "cameras": ["camera.door", "camera.timeout"]}))
+        self.blank = cv2.imencode(".jpg", np.zeros((128, 128, 3), np.uint8))[1].tobytes()
+        self.events = []
+        self.calls = []
+        env = patch.dict(os.environ, SUPERVISOR_TOKEN="fake")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def core(self, request):
+        self.assertEqual(request.headers["Authorization"], "Bearer fake")
+        if request.method == "GET":
+            self.calls.append(request.url.path)
+            if request.url.path.endswith("timeout"):
+                raise httpx.ReadTimeout("timeout")
+            return httpx.Response(200, content=self.blank)
+        self.assertEqual(request.url.path, "/core/api/events/voluspa_result")
+        self.events.append(json.loads(request.content))
+        return httpx.Response(503 if len(self.events) == 1 else 200)
+
+    def client(self):
+        return TestClient(create_app(self.root, httpx.MockTransport(self.core)), headers=self.headers)
+
+    def test_camera(self):
+        with self.client() as c:
+            until(lambda: c.get("/ready").is_success)
+            self.assertEqual(c.get("/health").status_code, 200)
+            url = "/v1/recognize?request_id=a&camera=camera.door"
+            self.assertEqual(c.post(url, headers={"Authorization": "bad"}).status_code, 401)
+            self.assertEqual(c.post(url.replace("door", "other")).status_code, 403)
+            res = c.post(url)
+            self.assertEqual(res.status_code, 202)
+            self.assertEqual(res.json(), c.post(url).json())
+            until(lambda: len(self.events) == 2)
+            self.assertEqual(self.events[0], self.events[1])
+            self.assertEqual(self.calls, ["/core/api/camera_proxy/camera.door"])
+            self.assertEqual(self.events[0]["faces"], [])
+            self.assertEqual(self.events[0]["status"], "completed")
+            c.post("/v1/recognize?request_id=b&camera=camera.timeout")
+            until(lambda: len(self.events) == 3)
+            self.assertEqual(self.events[-1]["error"], "camera_timeout")
+
+    def test_invalid(self):
+        with self.client() as c:
+            until(lambda: c.get("/ready").is_success)
+            self.assertEqual(c.post("/v1/recognize?request_id=a", content=b"bad").status_code, 422)
+            self.assertEqual(c.post("/v1/references?name=X", content=self.blank).status_code, 422)
+
+    @unittest.skipUnless(os.getenv("VOLUSPA_TEST_IMAGE"), "Set VOLUSPA_TEST_IMAGE")
+    def test_restart(self):
+        image = Path(os.environ["VOLUSPA_TEST_IMAGE"]).read_bytes()
+        with self.client() as c:
+            until(lambda: c.get("/ready").is_success)
+            self.assertEqual(c.post("/v1/references?name=Test", content=image).status_code, 201)
+        with self.client() as c:
+            until(lambda: c.get("/ready").is_success)
+            key = c.post("/v1/recognize?request_id=test", content=image).json()["event_id"]
+            until(lambda: self.events)
+            result = c.get("/v1/events/" + key).json()
+            self.assertEqual(result["faces"][0]["name"], "Test")
+            self.assertEqual(result["faces"][0]["confidence"], 100)
+
+    def test_retention(self):
+        store = Store(self.root / "test.db", 7, 1)
+        key = store.submit("first", "upload", self.blank)
+        with store.db() as db:
+            db.execute("UPDATE events SET created=0")
+            store.prune(db)
+            self.assertEqual(db.execute("SELECT id FROM events").fetchone()[0], key)
+            db.execute("UPDATE events SET result='{}'")
+            store.prune(db)
+            self.assertIsNone(db.execute("SELECT id FROM events").fetchone())
