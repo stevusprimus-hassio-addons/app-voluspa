@@ -54,7 +54,7 @@ class Worker:
         self.stop = threading.Event()
         self.lock = threading.Lock()
 
-    def enroll(self, name, data):
+    def enroll(self, name, data, tags=None, review=None):
         if not name.strip() or len(name) > 80:
             raise HTTPException(422, "Invalid name")
         key = uuid.uuid4().hex
@@ -63,6 +63,15 @@ class Worker:
             if len(faces) != 1:
                 raise HTTPException(422, "Exactly one face required")
             with self.store.db() as db:
+                db.execute("INSERT OR IGNORE INTO people(name) VALUES(?)", (name.strip(),))
+                if tags is not None:
+                    db.execute("UPDATE people SET tags=? WHERE name=?", (json.dumps(tags), name.strip()))
+                if review:
+                    if not db.execute("SELECT 1 FROM events WHERE id=?", (review[0],)).fetchone():
+                        raise HTTPException(404, "Event expired")
+                    if not db.execute("INSERT OR IGNORE INTO reviews VALUES(?,?,?)",
+                                      (*review, name.strip())).rowcount:
+                        raise HTTPException(409, "Face already reviewed")
                 db.execute("INSERT INTO refs VALUES(?,?,?)", (key, name.strip(), data))
             self.engine.gallery.setdefault(name.strip(), []).append(faces[0][1])
         return {"reference_id": key}
@@ -126,7 +135,7 @@ class Worker:
     def run(self):
         self.engine = Engine()
         with self.store.db() as db:
-            for row in db.execute("SELECT * FROM refs"):
+            for row in db.execute("SELECT * FROM refs ORDER BY rowid"):
                 self.engine.enroll(row["name"], decode(row["image"]))
         self.ready.set()
         sweep = 0
@@ -192,6 +201,8 @@ def create_app(directory=None, transport=None):
         return {"status": "ready"}
 
     async def auth(request: Request):
+        if request.client and request.client.host == "172.30.32.2" and request.headers.get("x-voluspa") == "1":
+            return ready()
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
                                       f"Bearer {key}".encode()):
             raise HTTPException(401, "Invalid API key")
@@ -220,4 +231,6 @@ def create_app(directory=None, transport=None):
     def result(event_id: str):
         return store.get(event_id)
 
+    from .ingress import install
+    install(app, worker, ready, decode)
     return app

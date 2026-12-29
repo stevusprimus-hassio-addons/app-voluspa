@@ -1,0 +1,151 @@
+"""Private management routes for the Home Assistant ingress proxy."""
+import json
+from pathlib import Path
+
+import cv2
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, model_validator
+
+
+class Display(BaseModel):
+    low: int = Field(20, ge=0, le=99)
+    high: int = Field(80, ge=1, le=100)
+    red: str = Field("#e94343", pattern="^#[0-9a-fA-F]{6}$")
+    orange: str = Field("#ff941a", pattern="^#[0-9a-fA-F]{6}$")
+    green: str = Field("#18b978", pattern="^#[0-9a-fA-F]{6}$")
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.low >= self.high:
+            raise ValueError("Invalid thresholds")
+        return self
+
+
+class Person(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    tags: list[str] = Field(default_factory=list, max_length=30)
+
+
+def install(app: FastAPI, worker, ready, decode):
+    store = worker.store
+    dist = Path(__file__).parent / "ui" / "dist"
+
+    @app.middleware("http")
+    async def restrict(request: Request, call_next):
+        path = request.url.path
+        if not path.startswith("/v1/") and path not in ("/health", "/ready"):
+            if not request.client or request.client.host != "172.30.32.2":
+                return Response(status_code=403)
+            if request.method != "GET" and request.headers.get("x-voluspa") != "1":
+                return Response(status_code=403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/")
+    def index():
+        return FileResponse(dist / "index.html")
+
+    app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False))
+
+    @app.get("/ui/state")
+    def state():
+        ready()
+        with store.db() as db:
+            people = {r["name"]: dict(name=r["name"], tags=json.loads(r["tags"]), refs=[])
+                      for r in db.execute("SELECT * FROM people ORDER BY name COLLATE NOCASE")}
+            for row in db.execute("SELECT id,name FROM refs ORDER BY rowid DESC"):
+                people[row["name"]]["refs"].append(row["id"])
+            pref = db.execute("SELECT value FROM preferences WHERE id=1").fetchone()
+            rows = db.execute("""SELECT id,source,created,result FROM events
+                                 ORDER BY created DESC""").fetchall()
+            reviewed = {(r[0], r[1]): r[2] for r in db.execute("SELECT * FROM reviews")}
+        events = []
+        for row in rows:
+            item = json.loads(row["result"]) if row["result"] else dict(
+                event_id=row["id"], source=row["source"], created=row["created"],
+                status="queued", faces=[])
+            for i, face in enumerate(item["faces"]):
+                face["assigned"] = reviewed.get((row["id"], i))
+            events.append(item)
+        return dict(events=events, people=list(people.values()),
+                    display=json.loads(pref[0]) if pref else Display().model_dump(),
+                    cameras=worker.settings.get("cameras", []), days=store.days,
+                    storage=store.limit // 1024**2, threshold=worker.settings.get("threshold", .5))
+
+    @app.put("/ui/display")
+    def display(value: Display):
+        with store.db() as db:
+            db.execute("INSERT OR REPLACE INTO preferences VALUES(1,?)", (value.model_dump_json(),))
+
+    def image(table, key):
+        with store.db() as db:
+            row = db.execute(f"SELECT image FROM {table} WHERE id=?", (key,)).fetchone()
+        if not row or not row[0]:
+            raise HTTPException(404, "Image unavailable")
+        return decode(row[0])
+
+    @app.get("/ui/image/{kind}/{key}")
+    def photo(kind: str, key: str, thumb: bool = False):
+        frame = image("refs" if kind == "ref" else "events", key)
+        if thumb and max(frame.shape[:2]) > 460:
+            scale = 460 / max(frame.shape[:2])
+            frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        return Response(cv2.imencode(".jpg", frame)[1].tobytes(), media_type="image/jpeg")
+
+    @app.post("/ui/assign/{key}/{index}")
+    def assign(key: str, index: int, person: Person):
+        ready()
+        faces = store.get(key).get("faces", [])
+        if not 0 <= index < len(faces) or faces[index]["name"]:
+            raise HTTPException(422, "Select an unknown face")
+        box = faces[index]["box"]
+        frame = image("events", key)
+        x, y, w, h = (box[k] for k in ("x", "y", "width", "height"))
+        crop = frame[max(0, y-h//3):y+h+h//3, max(0, x-w//3):x+w+w//3]
+        return worker.enroll(person.name, cv2.imencode(".png", crop)[1].tobytes(),
+                             person.tags, (key, index))
+
+    @app.put("/ui/person")
+    def update(name: str, person: Person):
+        ready()
+        new = person.name.strip()
+        with worker.lock, store.db() as db:
+            if name not in worker.engine.gallery:
+                raise HTTPException(404, "Person unavailable")
+            if not new or (name != new and new in worker.engine.gallery):
+                raise HTTPException(409, "Choose a unique name")
+            db.execute("UPDATE people SET name=?,tags=? WHERE name=?", (new, json.dumps(person.tags), name))
+            db.execute("UPDATE refs SET name=? WHERE name=?", (new, name))
+            db.execute("UPDATE reviews SET name=? WHERE name=?", (new, name))
+            db.commit()
+            worker.engine.gallery[new] = worker.engine.gallery.pop(name)
+
+    @app.delete("/ui/ref/{key}")
+    def remove(key: str, whole: bool = False):
+        ready()
+        with worker.lock, store.db() as db:
+            row = db.execute("SELECT name FROM refs WHERE id=?", (key,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Reference unavailable")
+            name = row[0]
+            ids = [r[0] for r in db.execute("SELECT id FROM refs WHERE name=? ORDER BY rowid", (name,))]
+            if whole or len(ids) == 1:
+                db.execute("DELETE FROM refs WHERE name=?", (name,))
+                db.execute("DELETE FROM people WHERE name=?", (name,))
+                db.execute("DELETE FROM reviews WHERE name=?", (name,))
+                db.commit()
+                worker.engine.gallery.pop(name)
+            else:
+                db.execute("DELETE FROM refs WHERE id=?", (key,))
+                db.commit()
+                worker.engine.gallery[name].pop(ids.index(key))
+
+    @app.delete("/ui/event/{key}")
+    def delete_event(key: str):
+        with store.db() as db:
+            db.execute("DELETE FROM events WHERE id=? AND result IS NOT NULL", (key,))

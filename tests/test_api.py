@@ -103,3 +103,44 @@ class API(unittest.TestCase):
             db.execute("UPDATE events SET result='{}'")
             store.prune(db)
             self.assertIsNone(db.execute("SELECT id FROM events").fetchone())
+
+    def test_ingress_boundary(self):
+        with self.client() as c:
+            self.assertEqual(c.get("/ui/state", headers={"X-Forwarded-For": "172.30.32.2"}).status_code, 403)
+            self.assertEqual(c.get("/").status_code, 403)
+        with TestClient(create_app(self.root), client=("172.30.32.2", 1234)) as c:
+            until(lambda: c.get("/ready").is_success)
+            self.assertEqual(c.put("/ui/display", json={}).status_code, 403)
+            c.headers["X-Voluspa"] = "1"
+            self.assertEqual(c.put("/ui/display", json={"high": 10}).status_code, 422)
+            self.assertEqual(c.put("/ui/display", json={"low": 15}).status_code, 200)
+            state = c.get("/ui/state").json()
+            self.assertEqual(state["display"]["low"], 15)
+            self.assertNotIn("api_key", state)
+
+    @unittest.skipUnless(os.getenv("VOLUSPA_TEST_IMAGE"), "Set VOLUSPA_TEST_IMAGE")
+    def test_review(self):
+        image = Path(os.environ["VOLUSPA_TEST_IMAGE"]).read_bytes()
+        with TestClient(create_app(self.root, httpx.MockTransport(self.core)),
+                        client=("172.30.32.2", 1234), headers={"X-Voluspa": "1"}) as c:
+            until(lambda: c.get("/ready").is_success)
+            key = c.post("/v1/recognize?request_id=review", content=image).json()["event_id"]
+            until(lambda: self.events)
+            url = f"/ui/assign/{key}/0"
+            data = {"name": "Sample", "tags": ["test"]}
+            response = c.post(url, json=data)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(c.post(url, json=data).status_code, 409)
+            c.delete("/ui/event/" + key)
+            c.post("/v1/references?name=Sample", content=image)
+            self.assertEqual(c.put("/ui/person?name=Sample", json=dict(data,name="New")).status_code, 200)
+            state = c.get("/ui/state").json()
+            self.assertFalse(state["events"])
+            profile = state["people"][0]
+            self.assertEqual(profile["tags"], ["test"])
+            self.assertEqual(profile["name"], "New")
+            self.assertEqual(len(profile["refs"]), 2)
+            for ref in profile["refs"]:
+                self.assertEqual(c.get("/ui/image/ref/"+ref).status_code, 200)
+                self.assertEqual(c.delete("/ui/ref/"+ref).status_code, 200)
+            self.assertFalse(c.get("/ui/state").json()["people"])

@@ -1,3 +1,11 @@
 *
 !*.py
 !requirements.txt
+!ui/
+ui/*
+!ui/package*.json
+!ui/*.ts
+!ui/*.vue
+!ui/*.css
+!ui/*.html
+!ui/tsconfig.json
