@@ -34,6 +34,7 @@ type Face = {
   box: { x: number; y: number; width: number; height: number };
 };
 type Shot = {
+  provider?: string;
   event_id: string;
   created: number;
   status: string;
@@ -59,6 +60,14 @@ type State = {
   days: number;
   storage: number;
   threshold: number;
+  provider: string;
+  detection: number;
+  cloud: {
+    status: string;
+    region: string;
+    collection: string | null;
+    rejected?: string;
+  } | null;
 };
 const tabs = [
   ["Overview", LayoutDashboard],
@@ -426,6 +435,10 @@ function save() {
     <p v-if="error && !modal" class="alert">{{ error }}</p>
     <p v-if="notice" class="success">{{ notice }}</p>
     <template v-if="state">
+      <p v-if="state.cloud && state.cloud.status !== 'synced'" class="alert">
+        AWS reference sync · {{ state.cloud.status.replaceAll("_", " ") }}.
+        Recognition requires a synchronized gallery.
+      </p>
       <template v-if="tab === 'Overview'">
         <section class="stats">
           <button
@@ -626,6 +639,16 @@ function save() {
         </form>
         <section class="panel">
           <h2>Recognition & storage</h2>
+          <p v-if="state.cloud">
+            AWS Rekognition · {{ state.cloud.region }} · {{ state.cloud.status
+            }}<br />{{ state.cloud.collection }}<br />Only locally detected face
+            crops are sent. AWS receives no profile names or tags.
+          </p>
+          <p v-else>
+            Local recognition is active. To use AWS Rekognition, configure the
+            AWS credentials and region, then select the aws provider. This
+            indexes all saved reference crops in a new private collection.
+          </p>
           <p>
             Configured in Home Assistant under Settings → Apps → Voluspa →
             Configuration.
@@ -633,7 +656,10 @@ function save() {
           <div
             class="row"
             v-for="(val, key) in {
-              'Minimum similarity': state.threshold,
+              Provider: state.cloud ? 'AWS Rekognition' : 'Local SFace',
+              'Local detection minimum':
+                (100 * state.detection).toFixed(1) + '%',
+              'Minimum similarity': (100 * state.threshold).toFixed(1) + '%',
               'Event retention': state.days + ' days',
               'Event image budget': state.storage + ' MiB',
               'Allowed cameras': state.cameras.join(', ') || 'None',
@@ -680,7 +706,11 @@ function save() {
       ><Tags v-model="tags" :options="options" />
       <div class="refs">
         <div v-for="id in person?.refs" :key="id">
-          <img :src="portrait(id)" alt="Reference" /><button
+          <img :src="portrait(id)" alt="Reference" /><small
+            v-if="state?.cloud?.rejected === id"
+            class="alert"
+            >AWS rejected</small
+          ><button
             type="button"
             aria-label="Remove photo"
             @click="
@@ -720,7 +750,9 @@ function save() {
     </form>
     <template v-if="modal === 'detail' && shot">
       <p>
-        {{ source(shot) }} · {{ when(shot) }} · {{ shot.duration_ms || 0 }} ms
+        {{ source(shot) }} ·
+        {{ shot.provider === "aws" ? "AWS Rekognition" : "Local SFace" }} ·
+        {{ when(shot) }} · {{ shot.duration_ms || 0 }} ms
       </p>
       <div class="frame" v-if="shot.image">
         <img :src="img(shot)" alt="Event snapshot" /><template v-if="overlay"

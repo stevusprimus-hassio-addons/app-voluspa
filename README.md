@@ -1,6 +1,6 @@
 # Voluspa
 
-A Home Assistant app for event-driven face recognition and reference photo management through Ingress.
+A Home Assistant app for event-driven face recognition and reference photo management through Ingress. Local SFace is the default. [Optional AWS Rekognition](voluspa/DOCS.md#optional-amazon-rekognition) uses local face detection and UUID-only reference identifiers.
 
 See the [development and Edge release roadmap](ROADMAP.md).
 

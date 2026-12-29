@@ -1,7 +1,7 @@
 name: Voluspa
-version: "0.2.1"
+version: "0.3.0"
 slug: voluspa
-description: Local face recognition for camera snapshots and uploaded images
+description: Local face detection with SFace or optional AWS Rekognition
 url: https://github.com/stevusprimus-hassio-addons/app-voluspa
 arch:
   - aarch64
@@ -15,12 +15,25 @@ panel_icon: mdi:face-recognition
 panel_title: Voluspa
 watchdog: http://[HOST]:8787/health
 options:
+  provider: local
+  aws_region: eu-central-1
+  aws_threshold: 99.0
+  aws_margin: 2.0
+  detection_threshold: 0.85
   cameras: []
   retention_days: 7
   storage_mb: 512
   threshold: 0.5
   margin: 0.05
 schema:
+  provider: list(local|aws)
+  aws_region: str
+  aws_access_key_id: password?
+  aws_secret_access_key: password?
+  aws_session_token: password?
+  aws_threshold: float(0,100)
+  aws_margin: float(0,100)
+  detection_threshold: float(0.5,1)
   api_key: password
   cameras:
     - str
