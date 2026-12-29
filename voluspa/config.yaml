@@ -1,5 +1,5 @@
 name: Voluspa
-version: "0.3.0"
+version: "0.3.1"
 slug: voluspa
 description: Local face detection with SFace or optional AWS Rekognition
 url: https://github.com/stevusprimus-hassio-addons/app-voluspa
@@ -17,6 +17,9 @@ watchdog: http://[HOST]:8787/health
 options:
   provider: local
   aws_region: eu-central-1
+  aws_collection_id: ""
+  aws_access_key_id: ""
+  aws_secret_access_key: ""
   aws_threshold: 99.0
   aws_margin: 2.0
   detection_threshold: 0.85
@@ -28,6 +31,7 @@ options:
 schema:
   provider: list(local|aws)
   aws_region: str
+  aws_collection_id: str?
   aws_access_key_id: password?
   aws_secret_access_key: password?
   aws_session_token: password?

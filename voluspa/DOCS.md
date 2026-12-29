@@ -99,13 +99,14 @@ The default provider is `local`. To opt in, go to **Settings → Apps → Volusp
 | --- | --- |
 | provider | `local` or `aws` |
 | aws_region | Choose before first use. Default `eu-central-1` (Frankfurt). |
+| aws_collection_id | A new unique collection ID, for example `voluspa-home`. Leave blank to generate one automatically. |
 | aws_access_key_id, aws_secret_access_key | Required for AWS. Use dedicated restricted credentials. |
 | aws_session_token | Required only for temporary credentials. Replace them when they expire. |
 | detection_threshold | Local YuNet minimum for triggered frames, default 0.85. Lowering it can increase false detections and uploads. |
 | aws_threshold | Minimum AWS similarity in percent, default 99.0. |
 | aws_margin | Required lead over the next distinct person in percentage points, default 2.0. |
 
-Save and restart. **Enabling aws uploads crops from all saved reference photos**, including future additions. Voluspa creates a new, dedicated `voluspa-<uuid>` collection for this installation. It never imports an existing collection. Keep the same account, region and database. Do not share the collection with another installation, change it manually, or run two copies of a restored database. The local gallery is authoritative. Startup and gallery changes reconcile AWS entries, including deleting remote entries absent locally.
+Save and restart. **Enabling aws uploads crops from all saved reference photos**, including future additions. Voluspa creates a new collection using your ID or `voluspa-<uuid>` by default. Use 1–255 letters (A–Z, a–z), digits, underscores, dots or hyphens. The example IAM policy below requires the `voluspa-` prefix. If you choose a different prefix, adjust the policy accordingly. If the ID is already in use, choose a new ID. Once creation succeeds, leave the ID unchanged or blank to keep the same collection. It never imports an existing collection. Keep the same account, region and database. Do not share the collection with another installation, change it manually, or run two copies of a restored database. The local gallery is authoritative. Startup and gallery changes reconcile AWS entries, including deleting remote entries absent locally.
 
 Check Voluspa → Settings for the collection and sync status. Wait for `synced` before testing. If AWS rejects a reference, open the affected profile in People and replace the marked photo. Sync errors block cloud matching. Network and SDK errors retry after five minutes. Restart after correcting configuration errors. Switching back to local disables network calls to AWS. This leaves the AWS collection in place. Local deletions sync when AWS is next enabled. If permanently retiring the app, remove its dedicated collection separately in AWS.
 

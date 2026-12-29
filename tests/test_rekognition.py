@@ -107,3 +107,32 @@ class RekognitionTests(unittest.TestCase):
             self.worker.sync_gallery()
             self.assertEqual(self.cloud.status, "synced")
             self.assertEqual(len(self.cloud.index), int(not delete))
+
+    def test_collection_id_and_binding(self):
+        self.cloud.settings["aws_collection_id"] = "voluspa-home"
+        arn = "arn:aws:rekognition:eu-central-1:123456789012:collection/voluspa-home"
+        params = {"CollectionId": "voluspa-home"}
+        self.stub.add_response("create_collection", {"CollectionArn": arn}, params)
+        self.cloud.connect()
+        self.cloud.settings["aws_collection_id"] = ""
+        self.stub.add_response("describe_collection", {"CollectionARN": arn}, params)
+        self.cloud.connect()
+        self.assertEqual(self.cloud.collection, "voluspa-home")
+        self.cloud.settings["aws_collection_id"] = "other"
+        with self.assertRaisesRegex(CloudError, "aws_collection_id_changed"):
+            self.cloud.connect()
+
+    def test_collection_collision_and_retry(self):
+        for invalid in ("bad name", "bad/id", "a" * 256):
+            self.cloud.settings["aws_collection_id"] = invalid
+            with self.assertRaisesRegex(CloudError, "invalid_aws_collection_id"):
+                self.cloud.connect()
+        self.cloud.settings["aws_collection_id"] = "taken"
+        self.stub.add_client_error("create_collection", service_error_code="ResourceAlreadyExistsException",
+                                   expected_params={"CollectionId": "taken"})
+        with self.assertRaisesRegex(CloudError, "aws_collection_id_in_use"):
+            self.cloud.connect()
+        self.cloud.settings["aws_collection_id"] = "voluspa-new"
+        self.stub.add_response("create_collection", {"CollectionArn": "arn:aws:rekognition:eu-central-1:123456789012:collection/voluspa-new"},
+                               {"CollectionId": "voluspa-new"})
+        self.cloud.connect()
