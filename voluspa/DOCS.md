@@ -1,6 +1,6 @@
 # Voluspa developer preview
 
-The API listens on port 8787 inside the Home Assistant network. No host port is published. This version has no Ingress interface yet. Use a test instance and consented pictures.
+The API listens on port 8787 inside the Home Assistant network. No host port is published. Use a test instance and consented pictures.
 
 ## Home Assistant
 
@@ -43,6 +43,16 @@ automation:
 
 The example creates notifications outside Voluspa's retention policy. Home Assistant may also record event payloads including names.
 
+## Open Web UI
+
+Open Voluspa from Settings → Apps and select **Open Web UI**. Enable **Show in sidebar** for quick access. The panel accepts requests from Supervisor via Ingress. Keep the automation key separate.
+
+- **People** supports multiple JPEG and PNG references per person. Select several files at once or add more in stages. Remove unwanted previews before saving. Use one clear face per picture. Successful uploads are kept if another file fails.
+- **Tags** suggests existing labels as you type. Select a suggestion or use the arrow keys and Enter. Enter or comma adds a new chip. Remove chips with × or use Backspace on an empty field. Up to 30 tags are supported per person.
+- **Analyze photos** submits one event per uploaded file. A configured camera can also supply one snapshot. **Events** supports name, tag, camera and date filtering. Open an event to see the original with optional boxes.
+- **Review** shows events with unassigned faces. Select a face and save it under a new or existing name. The crop must contain exactly one detectable face. References survive event expiry. Manual assignments are displayed separately from the original automation result.
+- **Settings** changes overlay colors and inclusive thresholds. Defaults are red through 20, orange between limits and green from 80. Gray means there is no reference score. Change retention and matching options in the app configuration.
+
 ## Local development
 
 After the setup in the repository README, run from the project root in an activated virtual environment. Use a single worker. Run curl from another shell with the same API key.
@@ -67,7 +77,7 @@ curl -fsS -H "$auth" "$base/v1/events/REPLACE_WITH_EVENT_ID"
 ## API behavior
 
 - GET /health checks worker liveness. GET /ready requires the models and reference gallery. All /v1 routes require the app bearer key.
-- POST /v1/references?name=Alex accepts one raw JPEG or PNG with exactly one face. Repeat for more photos. Names currently group references. Use distinct names. Individual reference deletion and tags are pending.
+- POST /v1/references?name=Alex accepts one raw JPEG or PNG with exactly one face. Repeat for more photos. Names currently group references. Use distinct names. Use People to edit names, tags and photos.
 - POST /v1/recognize accepts raw JPEG or PNG bytes or a camera query parameter. Maximum 8 MiB and 12 megapixels. Use a unique request_id of 1–128 letters, digits or characters from `_.:-`. Reusing an ID while retained returns the existing event even if the input changes. HTTP 202 returns event_id and request_id. HTTP 429 means 16 jobs are pending.
 - GET /v1/events/{event_id} returns queued, completed or failed. Boxes use oriented image pixels. A completed empty array means no faces. Unknown faces have a null name. Confidence is provisional, rounded nonnegative cosine similarity times 100, null without references. It is not a probability. The default minimum similarity is 0.5 and minimum lead over another person is 0.05.
 - With Core connected, completed and failed results are posted as voluspa_result. Delivery retries with backoff while retained. Deduplicate by event_id. Camera capture occurs when the worker processes the job.

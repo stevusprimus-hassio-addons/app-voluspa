@@ -1,5 +1,5 @@
 name: Voluspa
-version: "0.1.0"
+version: "0.2.0"
 slug: voluspa
 description: Local face recognition for camera snapshots and uploaded images
 url: https://github.com/stevusprimus-hassio-addons/app-voluspa
@@ -9,6 +9,10 @@ arch:
 startup: application
 boot: auto
 homeassistant_api: true
+ingress: true
+ingress_port: 8787
+panel_icon: mdi:face-recognition
+panel_title: Voluspa
 watchdog: http://[HOST]:8787/health
 options:
   cameras: []

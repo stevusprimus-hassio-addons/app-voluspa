@@ -15,7 +15,7 @@ class Store:
         self.limit = mb * 1024**2
         with self.db() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
+            if version > 2:
                 raise RuntimeError("Database is newer than this app")
             if version == 0:
                 db.executescript("""
@@ -31,10 +31,23 @@ class Store:
                     COMMIT;
                 """)
 
+            if version < 2:
+                db.executescript("""
+                    BEGIN;
+                    CREATE TABLE people(name TEXT PRIMARY KEY, tags TEXT DEFAULT '[]');
+                    INSERT INTO people(name) SELECT DISTINCT name FROM refs;
+                    CREATE TABLE reviews(event TEXT, face INTEGER, name TEXT,
+                        PRIMARY KEY(event,face), FOREIGN KEY(event) REFERENCES events(id) ON DELETE CASCADE);
+                    CREATE TABLE preferences(id INTEGER PRIMARY KEY, value TEXT);
+                    PRAGMA user_version=2;
+                    COMMIT;
+                """)
+
     @contextmanager
     def db(self):
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
         try:
             with db:
                 yield db

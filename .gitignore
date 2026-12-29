@@ -225,3 +225,6 @@ __marimo__/
 # Local model weights, references and benchmark data
 /voluspa/models/
 /local/
+
+/voluspa/ui/node_modules/
+/voluspa/ui/dist/
