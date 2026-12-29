@@ -173,3 +173,12 @@ class API(unittest.TestCase):
             self.assertEqual(live["reports"][0]["reason"], "accepted")
             self.assertEqual(len(live["reports"][0]["scores"]), 2)
             self.assertIsNone(c.get("/v1/events/"+key).json()["faces"][0]["name"])
+
+    def test_ingress_rebuild_requires_aws_and_ui(self):
+        path = "/ui/aws/rebuild?collection=voluspa-test"
+        with self.client() as c:
+            self.assertEqual(c.post(path, json=["a"]).status_code, 403)
+        with TestClient(create_app(self.root), client=("172.30.32.2", 1234)) as c:
+            until(lambda: c.get("/ready").is_success)
+            self.assertEqual(c.post(path, json=["a"]).status_code, 403)
+            self.assertEqual(c.post(path, headers={"X-Voluspa":"1"}, json=["a"]).status_code, 409)

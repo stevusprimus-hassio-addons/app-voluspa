@@ -53,10 +53,18 @@ class Rekognition:
         self.client = None
         self.collection = None
         self.index = {}
+        self.aliases = {}
+        self.rebuild_status = None
+        self.bound = False
+        with self.store.db() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS aws_aliases(
+                ref TEXT PRIMARY KEY REFERENCES refs(id) ON DELETE CASCADE,
+                external TEXT UNIQUE NOT NULL)""")
         self.status = "pending"
         self.rejected = None
 
-    def connect(self):
+    def connect(self, *, existing_only=False):
+        self.bound = False
         requested = self.settings.get("aws_collection_id") or ""
         if requested and not re.fullmatch(r"[a-zA-Z0-9_.-]{1,255}", requested):
             raise CloudError("invalid_aws_collection_id")
@@ -73,10 +81,14 @@ class Rekognition:
             if requested and requested != self.collection:
                 raise CloudError("aws_collection_id_changed")
             info = self.client.describe_collection(CollectionId=self.collection)
-            if info["CollectionARN"] != row["arn"]:
+            # CreateCollection can omit the "arn:" prefix returned by DescribeCollection.
+            if info["CollectionARN"].removeprefix("arn:") != row["arn"].removeprefix("arn:"):
                 raise CloudError("aws_collection_mismatch")
+            self.bound = True
             return
 
+        if existing_only:
+            raise CloudError("aws_collection_not_bound")
         # A failed setup must not lock in a typo or claim an unrelated collection.
         self.collection = requested or "voluspa-" + uuid.uuid4().hex
         try:
@@ -87,6 +99,73 @@ class Rekognition:
             db.execute("INSERT OR REPLACE INTO aws_gallery VALUES(1,?,?,?)",
                        (self.region, self.collection, info["CollectionArn"]))
 
+        self.bound = True
+
+    def remote_faces(self):
+        pages = self.client.get_paginator("list_faces").paginate(CollectionId=self.collection)
+        return {face["FaceId"]: face.get("ExternalImageId")
+                for page in pages for face in page["Faces"]}
+
+    def delete(self, ids):
+        for offset in range(0, len(ids), 100):
+            batch = ids[offset:offset+100]
+            response = self.client.delete_faces(CollectionId=self.collection, FaceIds=batch)
+            if set(response.get("DeletedFaces", [])) != set(batch):
+                raise CloudError("aws_delete_incomplete")
+
+    def upload(self, engine, decode, ref, external):
+        with self.store.db() as db:
+            data = db.execute("SELECT image FROM refs WHERE id=?", (ref,)).fetchone()[0]
+        image = decode(data)
+        boxes = [box for box, _ in engine.detect(image)]
+        if len(boxes) != 1:
+            raise CloudError("aws_invalid_reference")
+        response = self.client.index_faces(
+            CollectionId=self.collection, ExternalImageId=external,
+            Image=face_jpeg(image, boxes[0]), MaxFaces=1, QualityFilter="AUTO")
+        if len(response["FaceRecords"]) != 1:
+            self.rejected = ref
+            raise CloudError("aws_reference_rejected")
+        return response["FaceRecords"][0]["Face"]["FaceId"]
+
+    def rebuild(self, engine, decode, confirmed):
+        """Stage a separate set of UUIDs. Switch ownership before deleting old IDs."""
+        self.connect(existing_only=True)
+        with self.store.db() as db:
+            refs = sorted(row[0] for row in db.execute("SELECT id FROM refs"))
+        if refs != confirmed or not refs or len(refs) > 4096:
+            raise CloudError("aws_gallery_changed")
+        previous = self.remote_faces()
+        aliases = {uuid.uuid4().hex: ref for ref in refs}
+        self.rejected = None
+        staged = {}
+        try:
+            for external, ref in aliases.items():
+                face = self.upload(engine, decode, ref, external)
+                if face in previous or face in staged:
+                    raise CloudError("aws_duplicate_face_id")
+                staged[face] = external
+                self.rebuild_status["indexed"] = len(staged)
+            if self.remote_faces() != {**previous, **staged}:
+                raise CloudError("aws_verification_failed")
+            with self.store.db() as db:
+                db.execute("DELETE FROM aws_aliases")
+                db.executemany("INSERT INTO aws_aliases(external,ref) VALUES(?,?)", aliases.items())
+        except Exception:
+            # A timed-out IndexFaces request can succeed remotely. Only undo
+            # this attempt's new UUIDs, never the existing collection contents.
+            current = self.remote_faces()
+            self.delete([fid for fid, ext in current.items() if ext in aliases and fid not in previous])
+            raise
+        self.aliases = aliases
+        self.index = {aliases[ext]: fid for fid, ext in staged.items()}
+        self.rebuild_status["phase"] = "cleaning"
+        self.delete(list(previous))
+        if self.remote_faces() != staged:
+            raise CloudError("aws_verification_failed")
+        self.rebuild_status.update(phase="complete", removed=len(previous))
+        self.status = "synced"
+
     def sync(self, engine, decode):
         """Reconcile on startup and edits. The caller holds the gallery lock."""
         self.rejected = None
@@ -95,36 +174,21 @@ class Rekognition:
             refs = {row[0] for row in db.execute("SELECT id FROM refs")}
         if len(refs) > 4096:
             raise CloudError("aws_gallery_too_large")
+        with self.store.db() as db:
+            self.aliases = dict(db.execute("SELECT external,ref FROM aws_aliases"))
+        external_ids = {ref: ext for ext, ref in self.aliases.items()}
         known, stale = {}, []
-        pages = self.client.get_paginator("list_faces").paginate(CollectionId=self.collection)
-        for page in pages:
-            for face in page["Faces"]:
-                ref = face.get("ExternalImageId")
-                if not re.fullmatch("[0-9a-f]{32}", ref or ""):
-                    raise CloudError("aws_unexpected_reference")
-                if ref in refs and ref not in known:
-                    known[ref] = face["FaceId"]
-                else:
-                    stale.append(face["FaceId"])
-        for offset in range(0, len(stale), 100):
-            batch = stale[offset:offset+100]
-            response = self.client.delete_faces(CollectionId=self.collection, FaceIds=batch)
-            if set(response.get("DeletedFaces", [])) != set(batch):
-                raise CloudError("aws_delete_incomplete")
+        for face_id, external in self.remote_faces().items():
+            if not re.fullmatch("[0-9a-f]{32}", external or ""):
+                raise CloudError("aws_unexpected_reference")
+            ref = self.aliases.get(external, external)
+            if ref in refs and external_ids.get(ref, ref) == external and ref not in known:
+                known[ref] = face_id
+            else:
+                stale.append(face_id)
+        self.delete(stale)
         for ref in sorted(refs - known.keys()):
-            with self.store.db() as db:
-                data = db.execute("SELECT image FROM refs WHERE id=?", (ref,)).fetchone()[0]
-            image = decode(data)
-            boxes = [box for box, _ in engine.detect(image)]
-            if len(boxes) != 1:
-                raise CloudError("aws_invalid_reference")
-            response = self.client.index_faces(
-                CollectionId=self.collection, ExternalImageId=ref,
-                Image=face_jpeg(image, boxes[0]), MaxFaces=1, QualityFilter="AUTO")
-            if len(response["FaceRecords"]) != 1:
-                self.rejected = ref
-                raise CloudError("aws_reference_rejected")
-            known[ref] = response["FaceRecords"][0]["Face"]["FaceId"]
+            known[ref] = self.upload(engine, decode, ref, external_ids.get(ref, ref))
         self.index = known
         self.status = "synced"
 
@@ -139,7 +203,8 @@ class Rekognition:
         scores = []
         for match in response["FaceMatches"]:
             face = match["Face"]
-            ref = face.get("ExternalImageId")
+            external = face.get("ExternalImageId")
+            ref = self.aliases.get(external, external)
             if ref not in refs or self.index[ref] != face["FaceId"]:
                 raise CloudError("aws_collection_mismatch")
             person, index = refs[ref]
