@@ -82,3 +82,11 @@ curl -fsS -H "$auth" "$base/v1/events/REPLACE_WITH_EVENT_ID"
 - GET /v1/events/{event_id} returns queued, completed or failed. Boxes use oriented image pixels. A completed empty array means no faces. Unknown faces have a null name. Confidence is provisional, rounded nonnegative cosine similarity times 100, null without references. It is not a probability. The default minimum similarity is 0.5 and minimum lead over another person is 0.05.
 - With Core connected, completed and failed results are posted as voluspa_result. Delivery retries with backoff while retained. Deduplicate by event_id. Camera capture occurs when the worker processes the job.
 - SQLite stores original images and metadata unencrypted in /data/voluspa.db. Protect this directory and backups. Completed and failed events expire after retention_days (default 7) or sooner when storage_mb (default 512 MiB) requires oldest-first eviction. The budget counts event image bytes only. References, database overhead and backups are separate. Pending jobs survive restart. Cleanup runs on submission and every five minutes.
+
+## Reading a comparison
+
+Overview, Events and Review show the original face boxes and best score. Select a face in Event details to see every reference ranked by cosine similarity, including photos of the same person. Similarity is shown as a percentage, not a probability. The card rounds to whole percentages and floors negative scores at zero. The list shows signed values to one decimal place.
+
+The engine extracts one vector per reference. It does not retrain the model. The best photo determines each person's score. The leading person must meet the configured minimum and beat the next distinct person by the configured margin. A tie across people stays unknown. A second photo of the same person never counts as a competing identity.
+
+From 0.2.1, the private breakdown records reference IDs, names, enrollment order, scores and matching thresholds until the event is removed. Deleting a reference removes its image but retains the historical score and name. The list is excluded from automation payloads. Older events show a fresh comparison with the current gallery when the original face box can be reproduced. This leaves the original event untouched.

@@ -1,5 +1,5 @@
 name: Voluspa
-version: "0.2.0"
+version: "0.2.1"
 slug: voluspa
 description: Local face recognition for camera snapshots and uploaded images
 url: https://github.com/stevusprimus-hassio-addons/app-voluspa

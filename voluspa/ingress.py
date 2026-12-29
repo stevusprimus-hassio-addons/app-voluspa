@@ -89,6 +89,21 @@ def install(app: FastAPI, worker, ready, decode):
             raise HTTPException(404, "Image unavailable")
         return decode(row[0])
 
+    @app.get("/ui/comparisons/{key}")
+    def comparisons(key: str):
+        ready()
+        event = store.get(key)
+        with store.db() as db:
+            saved = db.execute("SELECT reports FROM comparisons WHERE event=?", (key,)).fetchone()
+        if saved:
+            return dict(original=True, reports=json.loads(saved[0]))
+        # Earlier releases only saved the winning score. Never change the event
+        # or associate another face by detector position alone.
+        _, current = worker.analyze(image("events", key))
+        reports = [next((r for r in current if r["box"] == face["box"]), None)
+                   for face in event.get("faces", [])]
+        return dict(original=False, reports=reports)
+
     @app.get("/ui/image/{kind}/{key}")
     def photo(kind: str, key: str, thumb: bool = False):
         frame = image("refs" if kind == "ref" else "events", key)

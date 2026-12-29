@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 import uuid
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image, ImageOps
 
-from .recognition import Engine
+from .recognition import Engine, compare
 from .storage import Store
 
 LIMIT = 8 * 1024**2
@@ -88,6 +89,27 @@ class Worker:
                 data.extend(chunk)
         return bytes(data)
 
+    def analyze(self, image):
+        """Keep private reference scores separate from the public event."""
+        faces, reports = [], []
+        threshold = self.settings.get("threshold", .5)
+        margin = self.settings.get("margin", .05)
+        with self.lock:
+            ids = defaultdict(list)
+            with self.store.db() as db:
+                for row in db.execute("SELECT id,name FROM refs ORDER BY rowid"):
+                    ids[row["name"]].append(row["id"])
+            for box, vector in self.engine.extract(image):
+                match, scores, reason = compare(vector, self.engine.gallery, threshold, margin)
+                score = match["similarity"]
+                confidence = None if score is None else round(100 * max(0, score))
+                faces.append(dict(box=box, confidence=confidence, **match))
+                reports.append(dict(box=box, reason=reason, threshold=threshold, margin=margin,
+                                    scores=[dict(ref=ids[person][index], name=person,
+                                                 photo=index + 1, similarity=round(value, 6))
+                                            for value, person, index in scores]))
+        return faces, reports
+
     def process(self, row):
         start = time.monotonic()
         result = dict(schema_version=1, event_id=row["id"], source=row["source"],
@@ -100,12 +122,7 @@ class Worker:
                     self.store.prune(db, len(data))
                     db.execute("UPDATE events SET image=? WHERE id=?", (data, row["id"]))
             image = decode(data)
-            with self.lock:
-                faces = self.engine.recognize(image, self.settings.get("threshold", .5),
-                                              self.settings.get("margin", .05))
-            for face in faces:
-                score = face["similarity"]
-                face["confidence"] = None if score is None else round(100 * max(0, score))
+            faces, reports = self.analyze(image)
             result.update(status="completed", faces=faces,
                           image=dict(width=image.shape[1], height=image.shape[0]))
         except httpx.TimeoutException:
@@ -119,6 +136,9 @@ class Worker:
             result.update(status="failed", error="inference_failed")
         result["duration_ms"] = round((time.monotonic() - start) * 1000)
         with self.store.db() as db:
+            if result["status"] == "completed" and reports:
+                db.execute("INSERT OR REPLACE INTO comparisons VALUES (?,?)",
+                           (row["id"], json.dumps(reports)))
             db.execute("UPDATE events SET result=?,notify=? WHERE id=?",
                        (json.dumps(result), time.time() if self.client else None, row["id"]))
 

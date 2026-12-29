@@ -15,7 +15,7 @@ class Store:
         self.limit = mb * 1024**2
         with self.db() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 2:
+            if version > 3:
                 raise RuntimeError("Database is newer than this app")
             if version == 0:
                 db.executescript("""
@@ -40,6 +40,16 @@ class Store:
                         PRIMARY KEY(event,face), FOREIGN KEY(event) REFERENCES events(id) ON DELETE CASCADE);
                     CREATE TABLE preferences(id INTEGER PRIMARY KEY, value TEXT);
                     PRAGMA user_version=2;
+                    COMMIT;
+                """)
+
+            if version < 3:
+                db.executescript("""
+                    BEGIN;
+                    CREATE TABLE comparisons(
+                        event TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+                        reports TEXT NOT NULL);
+                    PRAGMA user_version=3;
                     COMMIT;
                 """)
 

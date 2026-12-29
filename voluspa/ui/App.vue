@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Comparisons from "./Comparisons.vue";
 import Tags from "./Tags.vue";
 import Photos from "./Photos.vue";
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
@@ -149,15 +150,20 @@ function color(f: Face) {
         : d.orange;
 }
 function label(f: Face) {
+  const score = f.confidence === null ? "N/A" : f.confidence + "%";
   return (
     (f.assigned || f.name || "Unknown") +
     " · " +
-    (f.assigned
-      ? "Reviewed"
-      : f.confidence === null
-        ? "N/A"
-        : f.confidence + "%")
+    score +
+    (f.assigned ? " · Reviewed" : "")
   );
+}
+function fit(e: Shot) {
+  const ratio = e.image!.width / e.image!.height / (16 / 9);
+  return {
+    width: Math.min(1, ratio) * 100 + "%",
+    height: Math.min(1, 1 / ratio) * 100 + "%",
+  };
 }
 function box(e: Shot, f: Face) {
   const b = f.box,
@@ -479,12 +485,31 @@ function save() {
             @click="detail(e)"
           >
             <div class="preview">
-              <img
-                loading="lazy"
-                v-if="e.image"
-                :src="img(e) + '?thumb=true'"
-                alt=""
-              /><ImageOff v-else /><span
+              <div class="surface" v-if="e.image" :style="fit(e)">
+                <img loading="lazy" :src="img(e) + '?thumb=true'" alt="" />
+                <template v-for="(f, i) in e.faces" :key="i">
+                  <span class="outline" :style="box(e, f)"></span>
+                  <span
+                    class="score-label"
+                    :style="{
+                      left:
+                        'clamp(0px, ' +
+                        (100 * f.box.x) / e.image.width +
+                        '%, max(0px, 100% - 114px))',
+                      top:
+                        'max(0px, calc(' +
+                        (100 * f.box.y) / e.image.height +
+                        '% - 21px))',
+                      borderColor: color(f),
+                    }"
+                    ><span>{{ f.assigned || f.name || "Unknown" }}</span
+                    >{{
+                      f.confidence === null ? "N/A" : f.confidence + "%"
+                    }}</span
+                  >
+                </template>
+              </div>
+              <ImageOff v-else /><span
                 class="badge"
                 v-if="e.status === 'completed'"
                 ><ScanFace />{{ e.faces.length }}</span
@@ -498,9 +523,7 @@ function save() {
                 {{
                   e.status !== "completed"
                     ? e.status
-                    : e.faces
-                        .map((f) => f.assigned || f.name || "Unknown")
-                        .join(", ") || "No faces detected"
+                    : e.faces.map(label).join(", ") || "No faces detected"
                 }}
               </p>
             </div>
@@ -741,6 +764,12 @@ function save() {
           <i :style="{ background: color(f) }" />{{ i + 1 }}. {{ label(f) }}
         </button>
       </div>
+      <Comparisons
+        v-if="face && state"
+        :event-id="shot.event_id"
+        :index="index"
+        :refs="state.people.flatMap((p) => p.refs)"
+      />
       <form v-if="face && pending(face)" @submit.prevent="assign">
         <label
           >Save face {{ index + 1 }} as a reference<select v-model="existing">
