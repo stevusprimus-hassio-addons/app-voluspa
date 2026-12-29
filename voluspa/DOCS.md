@@ -85,8 +85,62 @@ curl -fsS -H "$auth" "$base/v1/events/REPLACE_WITH_EVENT_ID"
 
 ## Reading a comparison
 
-Overview, Events and Review show the original face boxes and best score. Select a face in Event details to see every reference ranked by cosine similarity, including photos of the same person. Similarity is shown as a percentage, not a probability. The card rounds to whole percentages and floors negative scores at zero. The list shows signed values to one decimal place.
+Overview, Events and Review show the original face boxes and best score. Select a face in Event details to see every reference ranked by cosine similarity, including photos of the same person. For local SFace, similarity is shown as a percentage, not a probability. The card rounds to whole percentages and floors negative scores at zero. The list shows signed values to one decimal place.
 
 The engine extracts one vector per reference. It does not retrain the model. The best photo determines each person's score. The leading person must meet the configured minimum and beat the next distinct person by the configured margin. A tie across people stays unknown. A second photo of the same person never counts as a competing identity.
 
 From 0.2.1, the private breakdown records reference IDs, names, enrollment order, scores and matching thresholds until the event is removed. Deleting a reference removes its image but retains the historical score and name. The list is excluded from automation payloads. Older events show a fresh comparison with the current gallery when the original face box can be reproduced. This leaves the original event untouched.
+
+## Optional Amazon Rekognition
+
+The default provider is `local`. To opt in, go to **Settings → Apps → Voluspa → Configuration**. Enter credentials only in the app options. Keep them out of source control, screenshots and logs. Protect app backups. Cloud processing incurs AWS charges.
+
+| Option | Value |
+| --- | --- |
+| provider | `local` or `aws` |
+| aws_region | Choose before first use. Default `eu-central-1` (Frankfurt). |
+| aws_access_key_id, aws_secret_access_key | Required for AWS. Use dedicated restricted credentials. |
+| aws_session_token | Required only for temporary credentials. Replace them when they expire. |
+| detection_threshold | Local YuNet minimum for triggered frames, default 0.85. Lowering it can increase false detections and uploads. |
+| aws_threshold | Minimum AWS similarity in percent, default 99.0. |
+| aws_margin | Required lead over the next distinct person in percentage points, default 2.0. |
+
+Save and restart. **Enabling aws uploads crops from all saved reference photos**, including future additions. Voluspa creates a new, dedicated `voluspa-<uuid>` collection for this installation. It never imports an existing collection. Keep the same account, region and database. Do not share the collection with another installation, change it manually, or run two copies of a restored database. The local gallery is authoritative. Startup and gallery changes reconcile AWS entries, including deleting remote entries absent locally.
+
+Check Voluspa → Settings for the collection and sync status. Wait for `synced` before testing. If AWS rejects a reference, open the affected profile in People and replace the marked photo. Sync errors block cloud matching. Network and SDK errors retry after five minutes. Restart after correcting configuration errors. Switching back to local disables network calls to AWS. This leaves the AWS collection in place. Local deletions sync when AWS is next enabled. If permanently retiring the app, remove its dedicated collection separately in AWS.
+
+### Data flow
+
+- YuNet checks each trigger locally. No detected face means no image upload. With an empty gallery there is no search. A missed detection cannot be recovered by AWS.
+- Each detected face gets a separate JPEG with a small border. The crop may include surrounding details, especially in close-ups. The app does not attach source metadata, names, filenames or tags. For enrollment the only external image ID is the random reference UUID. Crops still contain biometric information. AWS receives image bytes and [stores face vectors in a collection](https://docs.aws.amazon.com/rekognition/latest/dg/collections.html).
+- [SearchFacesByImage](https://docs.aws.amazon.com/rekognition/latest/APIReference/API_SearchFacesByImage.html) uses the largest face in a crop. Review crowded scenes carefully. Voluspa ranks returned scores locally using the same best-per-person rule. AWS similarity is normalized to 0–1 in `similarity` and shown on the 0–100 scale in `confidence`. The AWS defaults are starting values, not an assurance of identity. Check `status`, `provider` and the accepted name in automations. Do not unlock a door on a face match alone.
+- AWS failures produce failed events without automatic SFace fallback. Historical detail views never trigger cloud searches. Requests still pending at restart use the provider active when processed. Wait for the queue to drain before changing providers.
+
+### IAM policy example
+
+Replace the account number and region. [AWS permissions reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrekognition.html). After provisioning, remove the first statement and replace the wildcard collection name with the exact ID shown in Settings. No S3 access is required.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "rekognition:CreateCollection",
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": "eu-central-1"}}
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "rekognition:DescribeCollection",
+        "rekognition:ListFaces",
+        "rekognition:IndexFaces",
+        "rekognition:DeleteFaces",
+        "rekognition:SearchFacesByImage"
+      ],
+      "Resource": "arn:aws:rekognition:eu-central-1:123456789012:collection/voluspa-*"
+    }
+  ]
+}
+```

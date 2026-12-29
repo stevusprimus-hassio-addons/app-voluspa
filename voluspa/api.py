@@ -20,6 +20,7 @@ from PIL import Image, ImageOps
 
 from .recognition import Engine, compare
 from .storage import Store
+from .rekognition import Rekognition, CloudError
 
 LIMIT = 8 * 1024**2
 LOG = logging.getLogger("uvicorn.error")
@@ -54,6 +55,25 @@ class Worker:
         self.ready = threading.Event()
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        self.cloud = Rekognition(store, settings) if settings.get("provider") == "aws" else None
+        self.detection = settings.get("detection_threshold", .85)
+        self.next_sync = 0.
+
+    def gallery_changed(self):
+        if self.cloud:
+            self.cloud.status = "pending"
+            self.next_sync = time.monotonic() + .5
+
+    def sync_gallery(self):
+        with self.lock:
+            self.cloud.status = "syncing"
+            try:
+                self.cloud.sync(self.engine, decode)
+            except Exception as exc:
+                self.cloud.status = str(exc) if isinstance(exc, CloudError) else "aws_sync_failed"
+                LOG.warning("Rekognition sync failed (%s)", type(exc).__name__)
+                self.next_sync = (float("inf") if isinstance(exc, CloudError)
+                                  else time.monotonic() + 300)
 
     def enroll(self, name, data, tags=None, review=None):
         if not name.strip() or len(name) > 80:
@@ -75,6 +95,7 @@ class Worker:
                         raise HTTPException(409, "Face already reviewed")
                 db.execute("INSERT INTO refs VALUES(?,?,?)", (key, name.strip(), data))
             self.engine.gallery.setdefault(name.strip(), []).append(faces[0][1])
+            self.gallery_changed()
         return {"reference_id": key}
 
     def snapshot(self, camera):
@@ -89,22 +110,39 @@ class Worker:
                 data.extend(chunk)
         return bytes(data)
 
-    def analyze(self, image):
+    def analyze(self, image, *, local_only=False):
         """Keep private reference scores separate from the public event."""
         faces, reports = [], []
         threshold = self.settings.get("threshold", .5)
         margin = self.settings.get("margin", .05)
+        cloud = None if local_only else self.cloud
+        if cloud:
+            threshold, margin = cloud.threshold, cloud.margin
         with self.lock:
             ids = defaultdict(list)
             with self.store.db() as db:
                 for row in db.execute("SELECT id,name FROM refs ORDER BY rowid"):
                     ids[row["name"]].append(row["id"])
-            for box, vector in self.engine.extract(image):
-                match, scores, reason = compare(vector, self.engine.gallery, threshold, margin)
+            refs = {ref: (name, i) for name, keys in ids.items() for i, ref in enumerate(keys)}
+            detection = .85 if local_only else self.detection
+            detections = (self.engine.detect(image, detection) if cloud
+                          else self.engine.extract(image, detection))
+            for box, vector in detections:
+                if cloud:
+                    try:
+                        match, scores, reason = cloud.search(image, box, refs)
+                    except CloudError:
+                        raise
+                    except Exception as exc:
+                        LOG.warning("Rekognition search failed (%s)", type(exc).__name__)
+                        raise CloudError("aws_search_failed") from None
+                else:
+                    match, scores, reason = compare(vector, self.engine.gallery, threshold, margin)
                 score = match["similarity"]
-                confidence = None if score is None else round(100 * max(0, score))
+                confidence = None if score is None else (
+                    round(100 * score, 2) if cloud else round(100 * max(0, score)))
                 faces.append(dict(box=box, confidence=confidence, **match))
-                reports.append(dict(box=box, reason=reason, threshold=threshold, margin=margin,
+                reports.append(dict(box=box, provider="aws" if cloud else "local", reason=reason, threshold=threshold, margin=margin,
                                     scores=[dict(ref=ids[person][index], name=person,
                                                  photo=index + 1, similarity=round(value, 6))
                                             for value, person, index in scores]))
@@ -112,7 +150,7 @@ class Worker:
 
     def process(self, row):
         start = time.monotonic()
-        result = dict(schema_version=1, event_id=row["id"], source=row["source"],
+        result = dict(schema_version=1, provider="aws" if self.cloud else "local", event_id=row["id"], source=row["source"],
                       request_id=row["request_id"], created=row["created"], faces=[])
         try:
             data = row["image"]
@@ -125,6 +163,8 @@ class Worker:
             faces, reports = self.analyze(image)
             result.update(status="completed", faces=faces,
                           image=dict(width=image.shape[1], height=image.shape[0]))
+        except CloudError as error:
+            result.update(status="failed", error=str(error))
         except httpx.TimeoutException:
             result.update(status="failed", error="camera_timeout")
         except httpx.HTTPError:
@@ -161,6 +201,8 @@ class Worker:
         sweep = 0
         try:
             while not self.stop.is_set():
+                if self.cloud and self.cloud.status != "synced" and time.monotonic() >= self.next_sync:
+                    self.sync_gallery()
                 with self.store.db() as db:
                     if time.monotonic() >= sweep:
                         self.store.prune(db)

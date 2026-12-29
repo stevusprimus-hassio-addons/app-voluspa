@@ -13,6 +13,10 @@ def compare(vector, gallery, threshold=0.5, margin=0.05):
         (float(vector @ ref), person, index)
         for person, refs in gallery.items() for index, ref in enumerate(refs)
     ]
+    return decide(scores, threshold, margin)
+
+
+def decide(scores, threshold, margin):
     scores.sort(key=lambda item: item[0], reverse=True)
     name = best = None
     reason = "empty"
@@ -40,7 +44,8 @@ class Engine:
         self.encoder = cv2.FaceRecognizerSF.create(model("sface"), "")
         self.gallery = {}
 
-    def extract(self, image):
+    def detect(self, image, threshold=.85):
+        self.detector.setScoreThreshold(threshold)
         height, width = image.shape[:2]
         scale = min(1., 960 / max(height, width))
         frame = cv2.resize(image, (max(1, round(width * scale)),
@@ -58,12 +63,15 @@ class Engine:
             right, bottom = min(width, round(x + bw)), min(height, round(y + bh))
             if right <= left or bottom <= top:
                 continue
+            yield dict(x=left, y=top, width=right-left, height=bottom-top), row
+
+    def extract(self, image, threshold=.85):
+        for box, row in self.detect(image, threshold):
             crop = self.encoder.alignCrop(image, row)
             feature = self.encoder.feature(crop).flatten()
             norm = np.linalg.norm(feature)
             if not np.isfinite(norm) or norm == 0:
                 raise ValueError("Invalid face embedding")
-            box = dict(x=left, y=top, width=right-left, height=bottom-top)
             yield box, feature / norm
 
     def enroll(self, name, image):

@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { UserRound } from "@lucide/vue";
 type Score = { ref: string; name: string; photo: number; similarity: number };
 type Report = {
+  provider?: string;
   reason: "empty" | "threshold" | "margin" | "accepted";
   threshold: number;
   margin: number;
@@ -12,7 +13,8 @@ const props = defineProps<{ eventId: string; index: number; refs: string[] }>();
 const result = ref<{ original: boolean; reports: (Report | null)[] }>();
 const failed = ref(false);
 const report = computed(() => result.value?.reports[props.index]);
-const percent = (value: number) => (100 * value).toFixed(1) + "%";
+const percent = (value: number) =>
+  (100 * value).toFixed(report.value?.provider === "aws" ? 2 : 1) + "%";
 watch(
   () => props.eventId,
   async (id, _, cleanup) => {
@@ -51,7 +53,13 @@ watch(
         references and settings.
       </p>
       <p v-if="!report">Could not locate this face again.</p>
-      <p v-else-if="!report.scores.length">No reference photos to compare.</p>
+      <p v-else-if="!report.scores.length">
+        {{
+          report.provider === "aws"
+            ? "No reference matches returned."
+            : "No reference photos to compare."
+        }}
+      </p>
       <template v-else>
         <div class="ranking">
           <div
@@ -67,8 +75,7 @@ watch(
             />
             <UserRound v-else />
             <div class="identity">
-              <strong>{{ score.name }}</strong
-              ><small
+              <strong>{{ score.name }}</strong><small
                 >Photo {{ score.photo
                 }}{{ refs.includes(score.ref) ? "" : " · Removed" }}</small
               >
@@ -93,8 +100,12 @@ watch(
         </p>
         <small
           >Each person’s best photo counts. A match must lead other people by
-          {{ (report.margin * 100).toFixed(1) }} points. Scores show cosine
-          similarity, not probability.</small
+          {{ (report.margin * 100).toFixed(1) }} points.
+          {{
+            report.provider === "aws"
+              ? "Scores are AWS similarity values for returned matches."
+              : "Scores show cosine similarity, not probability."
+          }}</small
         >
       </template>
     </template>

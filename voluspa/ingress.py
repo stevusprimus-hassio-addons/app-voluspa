@@ -75,7 +75,11 @@ def install(app: FastAPI, worker, ready, decode):
         return dict(events=events, people=list(people.values()),
                     display=json.loads(pref[0]) if pref else Display().model_dump(),
                     cameras=worker.settings.get("cameras", []), days=store.days,
-                    storage=store.limit // 1024**2, threshold=worker.settings.get("threshold", .5))
+                    storage=store.limit // 1024**2,
+                    provider="aws" if worker.cloud else "local", detection=worker.detection,
+                    cloud=dict(status=worker.cloud.status, region=worker.cloud.region,
+                               collection=worker.cloud.collection, rejected=worker.cloud.rejected) if worker.cloud else None,
+                    threshold=worker.cloud.threshold if worker.cloud else worker.settings.get("threshold", .5))
 
     @app.put("/ui/display")
     def display(value: Display):
@@ -99,7 +103,7 @@ def install(app: FastAPI, worker, ready, decode):
             return dict(original=True, reports=json.loads(saved[0]))
         # Earlier releases only saved the winning score. Never change the event
         # or associate another face by detector position alone.
-        _, current = worker.analyze(image("events", key))
+        _, current = worker.analyze(image("events", key), local_only=True)
         reports = [next((r for r in current if r["box"] == face["box"]), None)
                    for face in event.get("faces", [])]
         return dict(original=False, reports=reports)
@@ -159,6 +163,7 @@ def install(app: FastAPI, worker, ready, decode):
                 db.execute("DELETE FROM refs WHERE id=?", (key,))
                 db.commit()
                 worker.engine.gallery[name].pop(ids.index(key))
+            worker.gallery_changed()
 
     @app.delete("/ui/event/{key}")
     def delete_event(key: str):
