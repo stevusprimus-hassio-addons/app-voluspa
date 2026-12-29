@@ -6,7 +6,7 @@ See the [development and Edge release roadmap](ROADMAP.md).
 
 ## Local recognition prototype
 
-Run from the repository root with Python 3.11. This is a command-line prototype. Home Assistant packaging and Ingress are still pending.
+Run from the repository root with Python 3.11. The CLI and [app API](voluspa/DOCS.md) use the same recognition engine. Ingress is pending.
 
 ```sh
 python3.11 -m venv .venv
