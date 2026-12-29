@@ -57,35 +57,35 @@ class Rekognition:
         self.rejected = None
 
     def connect(self):
+        requested = self.settings.get("aws_collection_id") or ""
+        if requested and not re.fullmatch(r"[a-zA-Z0-9_.-]{1,255}", requested):
+            raise CloudError("invalid_aws_collection_id")
         if self.client is None:
             self.client = make_client(self.settings)
         with self.store.db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS aws_gallery(
                 id INTEGER PRIMARY KEY, region TEXT, collection TEXT, arn TEXT)""")
             row = db.execute("SELECT * FROM aws_gallery WHERE id=1").fetchone()
-            if not row:
-                collection = "voluspa-" + uuid.uuid4().hex
-                db.execute("INSERT INTO aws_gallery VALUES(1,?,?,NULL)", (self.region, collection))
-            else:
-                if self.region != row["region"]:
-                    raise CloudError("aws_region_changed")
-                collection = row["collection"]
-        self.collection = collection
         if row and row["arn"]:
-            info = self.client.describe_collection(CollectionId=collection)
+            self.collection = row["collection"]
+            if self.region != row["region"]:
+                raise CloudError("aws_region_changed")
+            if requested and requested != self.collection:
+                raise CloudError("aws_collection_id_changed")
+            info = self.client.describe_collection(CollectionId=self.collection)
             if info["CollectionARN"] != row["arn"]:
                 raise CloudError("aws_collection_mismatch")
-        else:
-            try:
-                info = self.client.create_collection(CollectionId=collection)
-            except self.client.exceptions.ResourceAlreadyExistsException:
-                # The process may have stopped just after CreateCollection.
-                info = self.client.describe_collection(CollectionId=collection)
-                if info["FaceCount"]:
-                    raise CloudError("aws_collection_not_empty") from None
-            with self.store.db() as db:
-                db.execute("UPDATE aws_gallery SET arn=? WHERE id=1", (info["CollectionArn"]
-                           if "CollectionArn" in info else info["CollectionARN"],))
+            return
+
+        # A failed setup must not lock in a typo or claim an unrelated collection.
+        self.collection = requested or "voluspa-" + uuid.uuid4().hex
+        try:
+            info = self.client.create_collection(CollectionId=self.collection)
+        except self.client.exceptions.ResourceAlreadyExistsException:
+            raise CloudError("aws_collection_id_in_use") from None
+        with self.store.db() as db:
+            db.execute("INSERT OR REPLACE INTO aws_gallery VALUES(1,?,?,?)",
+                       (self.region, self.collection, info["CollectionArn"]))
 
     def sync(self, engine, decode):
         """Reconcile on startup and edits. The caller holds the gallery lock."""
