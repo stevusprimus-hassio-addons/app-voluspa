@@ -56,6 +56,8 @@ def install(app: FastAPI, worker, ready, decode):
     def state():
         ready()
         with store.db() as db:
+            db.execute("BEGIN")
+            usage = store.usage(db)
             people = {r["name"]: dict(name=r["name"], tags=json.loads(r["tags"]), refs=[])
                       for r in db.execute("SELECT * FROM people ORDER BY name COLLATE NOCASE")}
             for row in db.execute("SELECT id,name FROM refs ORDER BY rowid DESC"):
@@ -63,6 +65,8 @@ def install(app: FastAPI, worker, ready, decode):
             pref = db.execute("SELECT value FROM preferences WHERE id=1").fetchone()
             rows = db.execute("""SELECT id,source,created,result FROM events
                                  ORDER BY created DESC""").fetchall()
+            dismissed = set(map(tuple, db.execute("SELECT event,face FROM dismissed")))
+            matched = {(r[0], r[1]): r[2] for r in db.execute("SELECT * FROM matches")}
             reviewed = {(r[0], r[1]): r[2] for r in db.execute("SELECT * FROM reviews")}
         events = []
         for row in rows:
@@ -70,9 +74,12 @@ def install(app: FastAPI, worker, ready, decode):
                 event_id=row["id"], source=row["source"], created=row["created"],
                 status="queued", faces=[])
             for i, face in enumerate(item["faces"]):
-                face["assigned"] = reviewed.get((row["id"], i))
+                key = (row["id"], i)
+                face["assigned"] = reviewed.get(key)
+                face["linked"] = reviewed.get(key) or matched.get(key)
+                face["dismissed"] = key in dismissed
             events.append(item)
-        return dict(events=events, people=list(people.values()),
+        return dict(events=events, usage=usage, people=list(people.values()),
                     display=json.loads(pref[0]) if pref else Display().model_dump(),
                     cameras=worker.settings.get("cameras", []), days=store.days,
                     storage=store.limit // 1024**2,
@@ -123,6 +130,34 @@ def install(app: FastAPI, worker, ready, decode):
             frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         return Response(cv2.imencode(".jpg", frame)[1].tobytes(), media_type="image/jpeg")
 
+    @app.post("/ui/dismiss/{key}/{index}")
+    def dismiss(key: str, index: int, undo: bool = False):
+        with store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT result FROM events WHERE id=?", (key,)).fetchone()
+            faces = json.loads(row[0])["faces"] if row and row[0] else []
+            if not 0 <= index < len(faces) or faces[index]["name"]:
+                raise HTTPException(422, "Select an unknown face")
+            if db.execute("SELECT 1 FROM reviews WHERE event=? AND face=?", (key,index)).fetchone():
+                raise HTTPException(409, "Face already assigned")
+            if undo:
+                db.execute("DELETE FROM dismissed WHERE event=? AND face=?", (key,index))
+            else:
+                db.execute("INSERT OR IGNORE INTO dismissed VALUES (?,?)", (key,index))
+
+    @app.post("/ui/cleanup")
+    def cleanup():
+        return {"removed": store.sweep()}
+
+    @app.post("/ui/events/delete")
+    def delete_selected(keys: list[str]):
+        if not 1 <= len(keys) <= 500:
+            raise HTTPException(422, "Select 1 to 500 events")
+        with store.db() as db:
+            count = db.executemany("DELETE FROM events WHERE id=? AND result IS NOT NULL",
+                                   [(key,) for key in set(keys)]).rowcount
+        return {"removed": count}
+
     @app.post("/ui/assign/{key}/{index}")
     def assign(key: str, index: int, person: Person):
         ready()
@@ -152,15 +187,24 @@ def install(app: FastAPI, worker, ready, decode):
             worker.engine.gallery[new] = worker.engine.gallery.pop(name)
 
     @app.delete("/ui/ref/{key}")
-    def remove(key: str, whole: bool = False):
+    def remove(key: str, whole: bool = False, purge: list[str] | None = None):
         ready()
         with worker.lock, store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT name FROM refs WHERE id=?", (key,)).fetchone()
             if not row:
                 raise HTTPException(404, "Reference unavailable")
             name = row[0]
             ids = [r[0] for r in db.execute("SELECT id FROM refs WHERE name=? ORDER BY rowid", (name,))]
             if whole or len(ids) == 1:
+                if purge is not None:
+                    linked = {r[0] for r in db.execute("""
+                        SELECT event FROM matches WHERE name=?
+                        UNION SELECT event FROM reviews WHERE name=?""", (name, name))}
+                    if set(purge) != linked:
+                        raise HTTPException(409, "Linked events changed. Refresh and retry.")
+                    db.executemany("DELETE FROM events WHERE id=?", [(k,) for k in linked])
+                db.execute("INSERT OR IGNORE INTO dismissed SELECT event,face FROM reviews WHERE name=?", (name,))
                 db.execute("DELETE FROM refs WHERE name=?", (name,))
                 db.execute("DELETE FROM people WHERE name=?", (name,))
                 db.execute("DELETE FROM reviews WHERE name=?", (name,))

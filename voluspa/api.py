@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import uuid
@@ -123,6 +124,7 @@ class Worker:
                 if tags is not None:
                     db.execute("UPDATE people SET tags=? WHERE name=?", (json.dumps(tags), name.strip()))
                 if review:
+                    db.execute("DELETE FROM dismissed WHERE event=? AND face=?", review)
                     if not db.execute("SELECT 1 FROM events WHERE id=?", (review[0],)).fetchone():
                         raise HTTPException(404, "Event expired")
                     if not db.execute("INSERT OR IGNORE INTO reviews VALUES(?,?,?)",
@@ -160,9 +162,7 @@ class Worker:
                     ids[row["name"]].append(row["id"])
             refs = {ref: (name, i) for name, keys in ids.items() for i, ref in enumerate(keys)}
             detection = .85 if local_only else self.detection
-            detections = (self.engine.detect(image, detection) if cloud
-                          else self.engine.extract(image, detection))
-            for box, vector in detections:
+            for box, row in self.engine.detect(image, detection):
                 if cloud:
                     try:
                         match, scores, reason = cloud.search(image, box, refs)
@@ -172,11 +172,13 @@ class Worker:
                         LOG.warning("Rekognition search failed (%s)", type(exc).__name__)
                         raise CloudError("aws_search_failed") from None
                 else:
+                    vector = self.engine.embed(image, row)
                     match, scores, reason = compare(vector, self.engine.gallery, threshold, margin)
                 score = match["similarity"]
                 confidence = None if score is None else (
                     round(100 * score, 2) if cloud else round(100 * max(0, score)))
-                faces.append(dict(box=box, confidence=confidence, **match))
+                faces.append(dict(box=box, confidence=confidence,
+                                  detection_confidence=round(float(row[-1]) * 100, 2), **match))
                 reports.append(dict(box=box, provider="aws" if cloud else "local", reason=reason, threshold=threshold, margin=margin,
                                     scores=[dict(ref=ids[person][index], name=person,
                                                  photo=index + 1, similarity=round(value, 6))
@@ -212,6 +214,10 @@ class Worker:
         result["duration_ms"] = round((time.monotonic() - start) * 1000)
         with self.store.db() as db:
             if result["status"] == "completed" and reports:
+                for i, face in enumerate(result["faces"]):
+                    if face["name"]:
+                        db.execute("INSERT INTO matches SELECT ?,?,name FROM people WHERE name=?",
+                                   (row["id"], i, face["name"]))
                 db.execute("INSERT OR REPLACE INTO comparisons VALUES (?,?)",
                            (row["id"], json.dumps(reports)))
             db.execute("UPDATE events SET result=?,notify=? WHERE id=?",
@@ -227,31 +233,42 @@ class Worker:
         with self.store.db() as db:
             db.execute("UPDATE events SET notify=?,attempts=attempts+1 WHERE id=?", (retry, row["id"]))
 
+    def maintain(self):
+        try:
+            self.store.sweep()
+            return 300
+        except (sqlite3.OperationalError, OSError):
+            self.store.cleanup_failed = True
+            LOG.warning("Event cleanup failed. Retrying in 30 seconds.")
+            return 30
+
     def run(self):
         self.engine = Engine()
         with self.store.db() as db:
             for row in db.execute("SELECT * FROM refs ORDER BY rowid"):
                 self.engine.enroll(row["name"], decode(row["image"]))
+        sweep = time.monotonic() + self.maintain()
         self.ready.set()
-        sweep = 0
         try:
             while not self.stop.is_set():
                 if self.rebuild_request is not None:
                     self.rebuild_gallery()
                 if self.cloud and self.cloud.status != "synced" and time.monotonic() >= self.next_sync:
                     self.sync_gallery()
+                if time.monotonic() >= sweep:
+                    sweep = time.monotonic() + self.maintain()
                 with self.store.db() as db:
-                    if time.monotonic() >= sweep:
-                        self.store.prune(db)
-                        db.execute("PRAGMA incremental_vacuum(256)")
-                        sweep = time.monotonic() + 300
                     job = db.execute("SELECT * FROM events WHERE result IS NULL ORDER BY created LIMIT 1").fetchone()
                     notice = db.execute("SELECT id,result,attempts FROM events WHERE notify<=? ORDER BY notify LIMIT 1",
                                         (time.time(),)).fetchone()
-                if job:
-                    self.process(job)
-                if notice:
-                    self.publish(notice)
+                try:
+                    if job:
+                        self.process(job)
+                    if notice:
+                        self.publish(notice)
+                except sqlite3.OperationalError:
+                    LOG.warning("Event storage unavailable. Retrying in 30 seconds.")
+                    self.stop.wait(30)
                 if not job and not notice:
                     self.stop.wait(.1)
         finally:

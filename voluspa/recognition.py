@@ -65,14 +65,17 @@ class Engine:
                 continue
             yield dict(x=left, y=top, width=right-left, height=bottom-top), row
 
+    def embed(self, image, row):
+        crop = self.encoder.alignCrop(image, row)
+        feature = self.encoder.feature(crop).flatten()
+        norm = np.linalg.norm(feature)
+        if not np.isfinite(norm) or norm == 0:
+            raise ValueError("Invalid face embedding")
+        return feature / norm
+
     def extract(self, image, threshold=.85):
         for box, row in self.detect(image, threshold):
-            crop = self.encoder.alignCrop(image, row)
-            feature = self.encoder.feature(crop).flatten()
-            norm = np.linalg.norm(feature)
-            if not np.isfinite(norm) or norm == 0:
-                raise ValueError("Invalid face embedding")
-            yield box, feature / norm
+            yield box, self.embed(image, row)
 
     def enroll(self, name, image):
         faces = list(self.extract(image))

@@ -456,16 +456,6 @@ dialog select {
   border: 3px solid;
   border-radius: 3px;
 }
-.frame span {
-  position: absolute;
-  left: -3px;
-  background: #14232cec;
-  color: #fff;
-  font-size: 12px;
-  padding: 2px 5px;
-  white-space: nowrap;
-  border-left: 3px solid;
-}
 .faces {
   margin: 12px 0;
 }
@@ -551,9 +541,6 @@ dialog > .danger {
     padding: 10px;
     font-size: 13px;
   }
-  .frame span {
-    font-size: 10px;
-  }
 }
 .surface {
   position: relative;
@@ -591,4 +578,58 @@ dialog > .danger {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.event-tools {
+  margin: -12px 0 16px;
+}
+.refine {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+.tools,
+.purge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 15px 0;
+}
+.tools small {
+  margin-right: auto;
+}
+.tools button {
+  padding: 7px 10px;
+}
+.purge input {
+  width: auto;
+  accent-color: var(--brand);
+}
+.pick {
+  position: absolute;
+  z-index: 5;
+  left: 8px;
+  top: 8px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  color: var(--brand);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.card[aria-pressed="true"] {
+  outline: 2px solid var(--brand);
+  background: var(--wash);
+}
+progress {
+  width: 100%;
+  height: 13px;
+  accent-color: var(--brand);
+  margin: 14px 0;
+}
+.frame .score-label {
+  max-width: min(100%, 178px);
+  font-size: 12px;
 }

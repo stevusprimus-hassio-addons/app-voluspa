@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Comparisons from "./Comparisons.vue";
+import { bytes, scoreColor, labelStyle } from "./review";
 import Tags from "./Tags.vue";
 import Photos from "./Photos.vue";
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
@@ -30,6 +31,9 @@ import {
 type Face = {
   name: string | null;
   assigned?: string;
+  linked?: string;
+  dismissed?: boolean;
+  detection_confidence?: number;
   confidence: number | null;
   box: { x: number; y: number; width: number; height: number };
 };
@@ -59,6 +63,15 @@ type State = {
   cameras: string[];
   days: number;
   storage: number;
+  usage: {
+    used: number;
+    limit: number;
+    free: number;
+    queued: number;
+    low_disk: boolean;
+    cleanup_failed: boolean;
+    next_expiry: number | null;
+  };
   threshold: number;
   provider: string;
   detection: number;
@@ -109,7 +122,113 @@ const person = computed(() =>
   state.value?.people.find((p) => p.name === original.value),
 );
 const face = computed(() => shot.value?.faces[index.value]);
-const pending = (f: Face) => !f.name && !f.assigned;
+const pending = (f: Face) => !f.name && !f.assigned && !f.dismissed;
+const resultFilter = ref(""),
+  cameraFilter = ref(""),
+  personFilter = ref(""),
+  tagFilter = ref("");
+const picking = ref(false),
+  selected = ref<string[]>([]),
+  purge = ref(false);
+const deletePlan = ref<{
+  name: string;
+  ref: string;
+  ids: string[];
+  groups: number;
+}>();
+const sources = computed(() =>
+  [...new Set(events.value.map((e) => e.source))].sort(),
+);
+const linkedEvents = computed(() =>
+  events.value.filter((e) => e.faces.some((f) => f.linked === original.value)),
+);
+function resultMatches(e: Shot) {
+  switch (resultFilter.value) {
+    case "pending":
+      return e.faces.some(pending);
+    case "dismissed":
+      return e.faces.some((f) => f.dismissed);
+    case "known":
+      return e.faces.some((f) => f.name);
+    case "assigned":
+      return e.faces.some((f) => f.assigned);
+    case "empty":
+      return e.status === "completed" && !e.faces.length;
+    case "failed":
+      return e.status === "failed";
+    default:
+      return true;
+  }
+}
+function resetFilters() {
+  search.value =
+    date.value =
+    resultFilter.value =
+    cameraFilter.value =
+    personFilter.value =
+    tagFilter.value =
+      "";
+}
+function dismiss() {
+  const target = shot.value!,
+    i = index.value,
+    undo = !!face.value?.dismissed;
+  run(async () => {
+    await api(
+      "ui/dismiss/" + target.event_id + "/" + i + "?undo=" + undo,
+      "POST",
+    );
+    target.faces[i].dismissed = !undo;
+    const next = target.faces.findIndex(pending);
+    if (!undo && next >= 0) select(next);
+    else {
+      close();
+      notice.value = undo
+        ? "Face returned to Review."
+        : "Face marked as a visitor. No reference was added.";
+    }
+  });
+}
+function previewDelete() {
+  const p = person.value!;
+  deletePlan.value = {
+    name: p.name,
+    ref: p.refs[0],
+    ids: linkedEvents.value.map((e) => e.event_id),
+    groups: linkedEvents.value.filter((e) => e.faces.length > 1).length,
+  };
+  purge.value = false;
+  open("delete-person");
+}
+function deletePerson() {
+  const plan = deletePlan.value!;
+  run(async () => {
+    await api(
+      "ui/ref/" + plan.ref + "?whole=true",
+      "DELETE",
+      purge.value ? plan.ids : undefined,
+    );
+    close();
+    notice.value = "Profile deleted.";
+  });
+}
+function deleteBatch() {
+  const ids = [...selected.value];
+  run(async () => {
+    const r = await api("ui/events/delete", "POST", ids);
+    close();
+    selected.value = [];
+    picking.value = false;
+    notice.value = r.removed + " events deleted.";
+  });
+}
+function cleanup() {
+  run(async () => {
+    const r = await api("ui/cleanup", "POST");
+    notice.value = "Cleanup complete. Events removed: " + r.removed;
+  });
+}
+
 const events = computed(() => state.value?.events || []);
 const unknown = computed(() =>
   events.value.reduce((n, e) => n + e.faces.filter(pending).length, 0),
@@ -134,6 +253,17 @@ const filtered = computed(() =>
   events.value.filter(
     (e) =>
       (tab.value !== "Review" || e.faces.some(pending)) &&
+      (!cameraFilter.value || e.source === cameraFilter.value) &&
+      resultMatches(e) &&
+      ((!personFilter.value && !tagFilter.value) ||
+        e.faces.some(
+          (f) =>
+            (!personFilter.value || f.linked === personFilter.value) &&
+            (!tagFilter.value ||
+              state.value?.people
+                .find((p) => p.name === f.linked)
+                ?.tags.includes(tagFilter.value)),
+        )) &&
       (!date.value ||
         new Date(e.created * 1000).toLocaleDateString("sv-SE") ===
           date.value) &&
@@ -141,7 +271,7 @@ const filtered = computed(() =>
         source(e),
         e.source,
         ...e.faces.flatMap((f) => {
-          let n = f.assigned || f.name || "Unknown";
+          let n = f.linked || f.assigned || f.name || "Unknown";
           return [
             n,
             ...(state.value?.people.find((p) => p.name === n)?.tags || []),
@@ -157,14 +287,7 @@ const visible = computed(() =>
 );
 const colors = ["red", "orange", "green"] as const;
 function color(f: Face) {
-  let d = state.value!.display;
-  return f.confidence === null
-    ? "#9099a8"
-    : f.confidence <= d.low
-      ? d.red
-      : f.confidence >= d.high
-        ? d.green
-        : d.orange;
+  return scoreColor(f.confidence, state.value!.display);
 }
 function label(f: Face) {
   const score = f.confidence === null ? "N/A" : f.confidence + "%";
@@ -172,7 +295,7 @@ function label(f: Face) {
     (f.assigned || f.name || "Unknown") +
     " · " +
     score +
-    (f.assigned ? " · Reviewed" : "")
+    (f.assigned ? " · Reviewed" : f.dismissed ? " · Visitor" : "")
   );
 }
 function fit(e: Shot) {
@@ -238,8 +361,30 @@ onMounted(() => {
   }, 5000);
 });
 onUnmounted(() => clearInterval(interval));
-watch([search, date], () => (page.value = 0));
+watch(
+  [search, date, cameraFilter, personFilter, tagFilter, resultFilter],
+  () => {
+    page.value = 0;
+    selected.value = [];
+  },
+);
+watch(
+  () => filtered.value.length,
+  (n) => {
+    page.value = Math.min(page.value, Math.max(0, Math.ceil(n / 12) - 1));
+  },
+);
+watch(events, (list) => {
+  if (modal.value === "detail" && shot.value) {
+    const updated = list.find((e) => e.event_id === shot.value?.event_id);
+    if (updated) shot.value = updated;
+    else close();
+  }
+});
 function go(t: string) {
+  resetFilters();
+  picking.value = false;
+  selected.value = [];
   tab.value = t;
   search.value = date.value = notice.value = error.value = "";
   page.value = 0;
@@ -470,6 +615,12 @@ function save() {
     <p v-if="error && !modal" class="alert">{{ error }}</p>
     <p v-if="notice" class="success">{{ notice }}</p>
     <template v-if="state">
+      <p v-if="state.usage.low_disk" class="alert">
+        Low disk space. New captures are paused until space is available.
+      </p>
+      <p v-if="state.usage.cleanup_failed" class="alert">
+        Cleanup interrupted. Retrying in 30 seconds.
+      </p>
       <p v-if="state.cloud && state.cloud.status !== 'synced'" class="alert">
         AWS reference sync · {{ state.cloud.status.replaceAll("_", " ") }}.
         Recognition requires a synchronized gallery.
@@ -525,14 +676,107 @@ function save() {
         />
       </div>
       <template v-if="['Overview', 'Events', 'Review'].includes(tab)">
+        <section v-if="tab !== 'Overview'" class="event-tools">
+          <div class="refine">
+            <select aria-label="Source" v-model="cameraFilter">
+              <option value="">All sources</option>
+              <option v-for="src in sources" :key="src" :value="src">
+                {{ src === "upload" ? "Image upload" : src }}
+              </option>
+            </select>
+            <select
+              v-if="tab === 'Events'"
+              v-model="resultFilter"
+              aria-label="Result"
+            >
+              <option value="">All results</option>
+              <option value="pending">Needs review</option>
+              <option value="known">Recognized</option>
+              <option value="assigned">Assigned</option>
+              <option value="dismissed">Visitors</option>
+              <option value="empty">No faces</option>
+              <option value="failed">Failed</option>
+            </select>
+            <select v-model="personFilter" aria-label="Person">
+              <option value="">All people</option>
+              <option v-for="p in state.people" :key="p.name">
+                {{ p.name }}
+              </option>
+            </select>
+            <select v-model="tagFilter" aria-label="Tag">
+              <option value="">All tags</option>
+              <option v-for="tag in new Set(options)" :key="tag">
+                {{ tag }}
+              </option>
+            </select>
+          </div>
+          <div class="tools">
+            <small
+              >{{ filtered.length }}
+              {{ filtered.length === 1 ? "event" : "events" }} ·
+              {{ state.days }} days max</small
+            >
+            <button
+              class="link"
+              v-if="
+                search ||
+                date ||
+                resultFilter ||
+                cameraFilter ||
+                tagFilter ||
+                personFilter
+              "
+              @click="resetFilters"
+            >
+              Clear filters
+            </button>
+            <button
+              @click="
+                picking = !picking;
+                selected = [];
+              "
+            >
+              {{ picking ? "Cancel" : "Select" }}
+            </button>
+            <button
+              v-if="picking"
+              @click="
+                selected = visible
+                  .filter((e) => e.status !== 'queued')
+                  .map((e) => e.event_id)
+              "
+            >
+              Select page
+            </button>
+            <button
+              v-if="picking"
+              class="danger"
+              :disabled="!selected.length"
+              @click="open('batch')"
+            >
+              <Trash2 />Delete ({{ selected.length }})
+            </button>
+          </div>
+        </section>
         <div class="grid">
           <button
             class="card"
             v-for="e in visible"
             :key="e.event_id"
-            @click="detail(e)"
+            :disabled="picking && e.status === 'queued'"
+            :aria-pressed="picking ? selected.includes(e.event_id) : undefined"
+            @click="
+              picking
+                ? (selected = selected.includes(e.event_id)
+                    ? selected.filter((id) => id !== e.event_id)
+                    : [...selected, e.event_id])
+                : detail(e)
+            "
           >
             <div class="preview">
+              <span v-if="picking" class="pick"
+                ><Check v-if="selected.includes(e.event_id)"
+              /></span>
               <div class="surface" v-if="e.image" :style="fit(e)">
                 <img loading="lazy" :src="img(e) + '?thumb=true'" alt="" />
                 <template v-for="(f, i) in e.faces" :key="i">
@@ -540,14 +784,7 @@ function save() {
                   <span
                     class="score-label"
                     :style="{
-                      left:
-                        'clamp(0px, ' +
-                        (100 * f.box.x) / e.image.width +
-                        '%, max(0px, 100% - 114px))',
-                      top:
-                        'max(0px, calc(' +
-                        (100 * f.box.y) / e.image.height +
-                        '% - 21px))',
+                      ...labelStyle(e.faces, i, e.image),
                       borderColor: color(f),
                     }"
                     ><span>{{ f.assigned || f.name || "Unknown" }}</span
@@ -673,6 +910,41 @@ function save() {
           </button>
         </form>
         <section class="panel">
+          <div class="row">
+            <h2>Event storage</h2>
+            <button @click="cleanup" :disabled="busy">
+              <RefreshCw />Run cleanup
+            </button>
+          </div>
+          <progress
+            :value="state.usage.used"
+            :max="state.usage.limit"
+            aria-label="Event image usage"
+          />
+          <div class="row">
+            <strong
+              >{{ bytes(state.usage.used) }} of
+              {{ bytes(state.usage.limit) }}</strong
+            ><small>{{ bytes(state.usage.free) }} free on disk</small>
+          </div>
+          <p v-if="state.usage.used >= state.usage.limit * 0.9" class="alert">
+            Near the image limit. New captures may evict older events.
+          </p>
+          <p>
+            {{ state.usage.queued }} pending · {{ state.days }} days maximum.
+            Oldest completed or failed events are removed first. References are
+            kept separately.
+          </p>
+          <p v-if="state.usage.next_expiry">
+            Next age limit ·
+            {{ new Date(state.usage.next_expiry * 1000).toLocaleString() }}
+          </p>
+          <small
+            >Cleanup applies the current limits. Backups and copies in Home
+            Assistant are unaffected.</small
+          >
+        </section>
+        <section class="panel">
           <h2>Recognition & storage</h2>
           <p v-if="state.cloud">
             AWS Rekognition · {{ state.cloud.region }} · {{ state.cloud.status
@@ -778,13 +1050,53 @@ function save() {
                 : "Add person"
               : modal === "rebuild"
                 ? "Rebuild AWS collection?"
-                : "Event details"
+                : modal === "batch"
+                  ? "Delete selected events?"
+                  : modal === "delete-person"
+                    ? "Delete profile?"
+                    : "Event details"
         }}
       </h2>
       <button aria-label="Close" :disabled="busy" @click="close()">
         <X />
       </button>
     </div>
+    <section v-if="modal === 'batch'">
+      <p>
+        Permanently delete {{ selected.length }} selected events, their photos
+        and comparisons? Enrolled references are kept.
+      </p>
+      <div class="row">
+        <button @click="close" :disabled="busy">Cancel</button
+        ><button class="danger" :disabled="busy" @click="deleteBatch">
+          Delete selected events
+        </button>
+      </div>
+    </section>
+    <section v-if="modal === 'delete-person' && deletePlan">
+      <p>
+        Remove {{ deletePlan.name }} and all reference photos? This cannot be
+        undone.
+      </p>
+      <label class="purge" v-if="deletePlan.ids.length"
+        ><input type="checkbox" v-model="purge" />Also delete
+        {{ deletePlan.ids.length }} linked events</label
+      >
+      <p v-if="purge && deletePlan.groups" class="alert">
+        {{ deletePlan.groups }} group photos will be deleted in full, including
+        other faces.
+      </p>
+      <p>
+        Other events can retain historical names and comparison scores. Backups
+        and exported data are unaffected.
+      </p>
+      <div class="row">
+        <button @click="close" :disabled="busy">Cancel</button
+        ><button class="danger" :disabled="busy" @click="deletePerson">
+          Delete profile{{ purge ? " and events" : "" }}
+        </button>
+      </div>
+    </section>
     <section v-if="modal === 'rebuild' && plan">
       <p>
         Collection <strong>{{ plan.collection }}</strong> ·
@@ -832,12 +1144,9 @@ function save() {
             type="button"
             aria-label="Remove photo"
             @click="
-              remove(
-                'ui/ref/' + id,
-                person?.refs.length === 1
-                  ? 'Delete the last photo and profile?'
-                  : 'Remove this photo?',
-              )
+              person?.refs.length === 1
+                ? previewDelete()
+                : remove('ui/ref/' + id, 'Remove this photo?')
             "
           >
             <X />
@@ -855,12 +1164,7 @@ function save() {
           class="danger"
           type="button"
           v-if="person"
-          @click="
-            remove(
-              'ui/ref/' + person.refs[0] + '?whole=true',
-              'Delete this person and all their references? Historical events will remain.',
-            )
-          "
+          @click="previewDelete"
         >
           <Trash2 />Delete
         </button>
@@ -873,22 +1177,25 @@ function save() {
         {{ when(shot) }} · {{ shot.duration_ms || 0 }} ms
       </p>
       <div class="frame" v-if="shot.image">
-        <img :src="img(shot)" alt="Event snapshot" /><template v-if="overlay"
-          ><button
-            v-for="(f, i) in shot.faces"
-            :key="i"
-            :style="box(shot, f)"
-            @click="select(i)"
-          >
+        <img :src="img(shot)" alt="Event snapshot" /><template v-if="overlay">
+          <template v-for="(f, i) in shot.faces" :key="i">
+            <button
+              :style="{ ...box(shot, f), zIndex: i === index ? 2 : 1 }"
+              :aria-label="'Face ' + (i + 1) + ' ' + label(f)"
+              @click="select(i)"
+            ></button>
             <span
+              class="score-label"
               :style="{
+                ...labelStyle(shot.faces, i, shot.image, true),
                 borderColor: color(f),
-                top: f.box.y / shot.image.height < 0.12 ? '0' : '-24px',
+                zIndex: i === index ? 4 : 3,
               }"
-              >{{ label(f) }}</span
+              ><span>{{ i + 1 }}. {{ f.assigned || f.name || "Unknown" }}</span
+              >{{ f.confidence === null ? "N/A" : f.confidence + "%" }}</span
             >
-          </button></template
-        >
+          </template>
+        </template>
       </div>
       <div class="row">
         <strong>{{
@@ -914,6 +1221,17 @@ function save() {
           <i :style="{ background: color(f) }" />{{ i + 1 }}. {{ label(f) }}
         </button>
       </div>
+      <p v-if="face?.detection_confidence != null">
+        Face detection {{ face.detection_confidence }}% · Identity similarity
+        {{ face.confidence === null ? "N/A" : face.confidence + "%" }}
+      </p>
+      <button
+        v-if="face && !face.name && !face.assigned"
+        :disabled="busy"
+        @click="dismiss"
+      >
+        <Check />{{ face.dismissed ? "Return to review" : "Mark as visitor" }}
+      </button>
       <Comparisons
         v-if="face && state"
         :event-id="shot.event_id"
