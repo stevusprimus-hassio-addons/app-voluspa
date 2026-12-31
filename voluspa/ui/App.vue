@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Comparisons from "./Comparisons.vue";
+import eyeIcon from "./voluspa.svg";
 import { bytes, scoreColor, labelStyle } from "./review";
 import Tags from "./Tags.vue";
 import Photos from "./Photos.vue";
@@ -574,7 +575,7 @@ function save() {
 <template>
   <header>
     <div class="wrap">
-      <strong><ScanFace :size="29" /> Voluspa</strong
+      <strong><img :src="eyeIcon" alt="" width="32" height="32" /> Voluspa</strong
       ><small class="status"
         ><i :class="{ offline: !online }" />{{
           online ? "Engine online" : "Connecting"

@@ -128,11 +128,6 @@ header strong {
   font-size: 21px;
   letter-spacing: -0.7px;
 }
-header strong svg {
-  color: var(--brand);
-  width: 30px;
-  height: 30px;
-}
 .status {
   background: var(--wash);
   color: var(--brand);
