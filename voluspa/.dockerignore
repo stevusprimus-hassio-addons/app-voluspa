@@ -9,3 +9,5 @@ ui/*
 !ui/*.css
 !ui/*.html
 !ui/tsconfig.json
+!licenses/
+!licenses/*.txt
