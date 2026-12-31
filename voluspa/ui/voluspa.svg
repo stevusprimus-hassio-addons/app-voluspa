@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Voluspa</title>
+  <defs>
+    <linearGradient id="iris" x1="0" y1="0" x2="0.35" y2="1">
+      <stop stop-color="#baffea"/>
+      <stop offset="1" stop-color="#11c5b7"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="32" fill="#102b37"/>
+  <path d="M22 40v-6a12 12 0 0 1 12-12h9m42 0h9a12 12 0 0 1 12 12v6
+           M22 88v6a12 12 0 0 0 12 12h9m42 0h9a12 12 0 0 0 12-12v-6"
+        fill="none" stroke="#38d4bd" stroke-width="7" stroke-linecap="round"/>
+  <path d="M10 64Q64 -4 118 64Q64 132 10 64Z" fill="url(#iris)"/>
+  <circle cx="64" cy="64" r="28" fill="#102b37"/>
+  <circle cx="64" cy="64" r="21" fill="url(#iris)"/>
+  <circle cx="64" cy="64" r="13" fill="#102b37"/>
+  <path d="M75 41Q76 52 87 53Q76 54 75 65Q74 54 63 53Q74 52 75 41Z" fill="white"/>
+</svg>

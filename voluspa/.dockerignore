@@ -6,6 +6,7 @@ ui/*
 !ui/package*.json
 !ui/*.ts
 !ui/*.vue
+!ui/voluspa.svg
 !ui/*.css
 !ui/*.html
 !ui/tsconfig.json
