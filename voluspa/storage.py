@@ -1,6 +1,7 @@
 """One local SQLite database. Images share transactions with their metadata."""
 import json
 import sqlite3
+import shutil
 import time
 import uuid
 from contextlib import contextmanager
@@ -11,11 +12,12 @@ from fastapi import HTTPException
 class Store:
     def __init__(self, path, days, mb):
         self.path = path
+        self.cleanup_failed = False
         self.days = days
         self.limit = mb * 1024**2
         with self.db() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 3:
+            if version > 4:
                 raise RuntimeError("Database is newer than this app")
             if version == 0:
                 db.executescript("""
@@ -53,6 +55,22 @@ class Store:
                     COMMIT;
                 """)
 
+            if version < 4:
+                db.executescript("""
+                    BEGIN;
+                    CREATE TABLE dismissed(event TEXT REFERENCES events(id) ON DELETE CASCADE,
+                        face INTEGER, PRIMARY KEY(event,face));
+                    CREATE TABLE matches(event TEXT REFERENCES events(id) ON DELETE CASCADE,
+                        face INTEGER, name TEXT REFERENCES people(name) ON UPDATE CASCADE ON DELETE CASCADE,
+                        PRIMARY KEY(event,face));
+                    INSERT INTO matches
+                    SELECT e.id, f.key, p.name FROM events e, json_each(e.result,'$.faces') f
+                    JOIN people p ON p.name=json_extract(f.value,'$.name');
+                    CREATE INDEX matches_by_name ON matches(name);
+                    PRAGMA user_version=4;
+                    COMMIT;
+                """)
+
     @contextmanager
     def db(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -64,18 +82,45 @@ class Store:
         finally:
             db.close()
 
-    def prune(self, db, reserve=0):
+    def usage(self, db):
+        used, queued, oldest = db.execute("""
+            SELECT total(length(image)), count(*) FILTER(WHERE result IS NULL),
+                   min(created) FILTER(WHERE result IS NOT NULL) FROM events
+        """).fetchone()
+        free = shutil.disk_usage(self.path).free
+        return dict(used=int(used), limit=self.limit, queued=queued, free=free,
+                    next_expiry=oldest + self.days * 86400 if oldest is not None else None,
+                    low_disk=free < 32 * 1024**2, cleanup_failed=self.cleanup_failed)
+
+    def check_disk(self, reserve):
+        # Keep room for SQLite journal writes and queued results.
+        if shutil.disk_usage(self.path).free < reserve + 32 * 1024**2:
+            raise HTTPException(503, "Low disk space. Free storage before capturing more images.")
+
+    def sweep(self):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            before = db.execute("SELECT count(*) FROM events").fetchone()[0]
+            self.prune(db, maintenance=True)
+            after = db.execute("SELECT count(*) FROM events").fetchone()[0]
+            db.execute("PRAGMA incremental_vacuum(256)")
+        self.cleanup_failed = False
+        return before - after
+
+    def prune(self, db, reserve=0, *, maintenance=False):
+        if not maintenance:
+            self.check_disk(reserve)
         db.execute("DELETE FROM events WHERE result IS NOT NULL AND created < ?",
                    (time.time() - self.days * 86400,))
         used = db.execute("SELECT total(length(image)) FROM events").fetchone()[0]
         if used + reserve > self.limit:
             for row in db.execute("""SELECT id,length(image) FROM events
-                    WHERE result IS NOT NULL AND image IS NOT NULL ORDER BY created""").fetchall():
+                    WHERE result IS NOT NULL AND image IS NOT NULL ORDER BY created, rowid""").fetchall():
                 db.execute("DELETE FROM events WHERE id=?", (row[0],))
                 used -= row[1]
                 if used + reserve <= self.limit:
                     break
-        if used + reserve > self.limit:
+        if not maintenance and used + reserve > self.limit:
             raise HTTPException(503, "Event image budget exhausted")
 
     def submit(self, request_id, source, image):
