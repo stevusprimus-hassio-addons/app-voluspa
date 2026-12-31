@@ -2,6 +2,18 @@
 
 The API listens on port 8787 inside the Home Assistant network. No host port is published. Use a test instance and consented pictures.
 
+## Install from Edge
+
+After publication, add `https://github.com/stevusprimus-hassio-addons/repository-edge` under **Settings → Apps → App store → ⋮ → Repositories**. Refresh the store, select **Voluspa**, and install it. Edge builds use the first seven characters of the source commit as the version. They support amd64 and aarch64.
+
+Use a test installation. Configure the API key below before starting. Start in local mode, open the Web UI, enroll a person in **People**, then use **Analyze photos** with a different picture. Check **Events** and **Review** before enabling any automation. A local development installation and an Edge installation have separate data and hostnames. Give each AWS installation a dedicated collection.
+
+## Upgrade and rollback
+
+Before updating, record the installed version and create a Home Assistant backup that includes Voluspa and its data. Keep a copy and the recovery key outside the device. Pause camera triggers and check the number of people, references and saved events. After upgrading, compare the counts, allowing for expired events, and test an upload and a camera trigger. Resume automations after verification.
+
+To roll back, stop the app and restore its pre-upgrade backup on the test instance. Check that the previous image is available and the restored app version and counts match before restarting triggers. Older builds may reject newer databases. Backups contain sensitive data and may restore deleted events. They do not restore the remote AWS collection. Verify the AWS settings and collection ownership before starting a restored AWS installation.
+
 ## Home Assistant
 
 Set `api_key` to a random secret of at least 24 printable ASCII characters. Generate one with `openssl rand -hex 32`. Put only permitted camera entity IDs in `cameras`. Restart after changing options. Keep the Supervisor token private. The app uses it for the [Core proxy](https://contributors.home-assistant.io/apps/guides/communication/), which grants administrative access.

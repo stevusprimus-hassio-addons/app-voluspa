@@ -14,14 +14,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: frenck/action-app-linter@v3.0.0
         with:
           path: voluspa
       - run: |
           docker run --rm -i hadolint/hadolint:v2.14.0 hadolint - < voluspa/Dockerfile
           shellcheck scripts/*.sh
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - run: |
@@ -30,7 +30,7 @@ jobs:
           curl -fsSL --retry 3 https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png -o astronaut.png
           echo '88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5  astronaut.png' | sha256sum -c -
           VOLUSPA_TEST_IMAGE=astronaut.png python -m unittest discover -s tests -v
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - working-directory: voluspa/ui
@@ -51,7 +51,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build and verify offline startup
         env:
           ARCH: ${{ matrix.arch }}
@@ -62,7 +62,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             docker save "$tag" > "$RUNNER_TEMP/$ARCH.tar"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
           name: image-${{ matrix.arch }}
@@ -79,7 +79,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: image-*
           merge-multiple: true
