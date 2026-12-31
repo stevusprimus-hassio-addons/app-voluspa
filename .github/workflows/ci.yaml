@@ -1,0 +1,116 @@
+---
+name: Voluspa CI
+on:
+  push:
+    branches: [main, feature/voluspa]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: frenck/action-app-linter@v3.0.0
+        with:
+          path: voluspa
+      - run: |
+          docker run --rm -i hadolint/hadolint:v2.14.0 hadolint - < voluspa/Dockerfile
+          shellcheck scripts/*.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m pip install -r voluspa/requirements.txt
+          python -m voluspa.weights
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png -o astronaut.png
+          echo '88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5  astronaut.png' | sha256sum -c -
+          VOLUSPA_TEST_IMAGE=astronaut.png python -m unittest discover -s tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - working-directory: voluspa/ui
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify offline startup
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          tag="ghcr.io/${{ github.repository_owner }}/voluspa/$ARCH:${GITHUB_SHA:0:7}"
+          docker build --build-arg BUILD_ARCH="$ARCH" --build-arg BUILD_VERSION="${GITHUB_SHA:0:7}" -t "$tag" voluspa
+          scripts/smoke.sh "$tag"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            docker save "$tag" > "$RUNNER_TEMP/$ARCH.tar"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [test, image]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+      - name: Publish the tested images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 aarch64; do
+            docker load -i "$arch.tar"
+            docker push "ghcr.io/${{ github.repository_owner }}/voluspa/$arch:${GITHUB_SHA:0:7}"
+          done
+          docker logout ghcr.io
+
+  edge:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify anonymous pulls from a clean runner
+        run: |
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
+          base="ghcr.io/${{ github.repository_owner }}/voluspa"
+          docker pull --platform linux/amd64 "$base/amd64:${GITHUB_SHA:0:7}"
+          docker pull --platform linux/arm64 "$base/aarch64:${GITHUB_SHA:0:7}"
+      - name: Request just the Voluspa listing for the current main commit
+        env:
+          GH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+        run: |
+          test -n "$GH_TOKEN"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          echo '{"event_type":"update","client_payload":{"app":"voluspa"}}' |
+            gh api --method POST repos/${{ github.repository_owner }}/repository-edge/dispatches --input -
