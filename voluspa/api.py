@@ -257,18 +257,25 @@ class Worker:
                     self.sync_gallery()
                 if time.monotonic() >= sweep:
                     sweep = time.monotonic() + self.maintain()
-                with self.store.db() as db:
-                    job = db.execute("SELECT * FROM events WHERE result IS NULL ORDER BY created LIMIT 1").fetchone()
-                    notice = db.execute("SELECT id,result,attempts FROM events WHERE notify<=? ORDER BY notify LIMIT 1",
-                                        (time.time(),)).fetchone()
                 try:
+                    with self.store.db() as db:
+                        job = db.execute("SELECT * FROM events WHERE result IS NULL ORDER BY created LIMIT 1").fetchone()
                     if job:
                         self.process(job)
+                    # Camera storage may prune a pending notification. Fetch only
+                    # after processing so a removed event is not sent from memory.
+                    notice = None
+                    if self.client:
+                        with self.store.db() as db:
+                            notice = db.execute(
+                                "SELECT id,result,attempts FROM events WHERE notify<=? ORDER BY notify LIMIT 1",
+                                (time.time(),)).fetchone()
                     if notice:
                         self.publish(notice)
                 except sqlite3.OperationalError:
                     LOG.warning("Event storage unavailable. Retrying in 30 seconds.")
                     self.stop.wait(30)
+                    continue
                 if not job and not notice:
                     self.stop.wait(.1)
         finally:

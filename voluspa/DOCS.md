@@ -18,7 +18,17 @@ To roll back, stop the app and restore its pre-upgrade backup on the test instan
 
 Set `api_key` to a random secret of at least 24 printable ASCII characters. Generate one with `openssl rand -hex 32`. Put only permitted camera entity IDs in `cameras`. Restart after changing options. Keep the Supervisor token private. The app uses it for the [Core proxy](https://contributors.home-assistant.io/apps/guides/communication/), which grants administrative access.
 
-Open **Voluspa → Settings → Camera automations → Find cameras**. This reads camera and binary sensor IDs and camera availability from Home Assistant on demand. It takes no snapshots and never adds a camera to the allowlist. Select an allowed camera and a binary sensor for a doorbell or motion trigger. Copy the generated YAML and merge it into your existing configuration. A transition from off to on requests a single snapshot. Each camera, sensor and transition time gets a distinct request ID so simultaneous cameras can share one trigger.
+Open **Voluspa → Settings → Camera automations → Find cameras**. Discovery reads camera and trigger IDs and camera availability. It takes no snapshots and leaves the allowlist unchanged. Select an allowed camera. **Test snapshot…** opens a confirmation dialog. **Analyze** saves an event, uses the configured provider and can trigger existing automations.
+
+Choose a trigger for the generated YAML.
+
+- A binary sensor requests one snapshot when it switches from off to on.
+- A doorbell event entity requests a snapshot for each new timestamp. Use a dedicated entity if your device also reports motion.
+- An input button helper lets you test the automation with a manual press.
+
+Leave the cooldown at zero to queue triggers. A positive cooldown ignores additional triggers while the command runs and for the selected number of seconds afterward. Each camera, trigger and transition time gets a distinct request ID.
+
+Optionally generate a persistent notification for unknown faces, any face or recognition failures. Each rule covers all results from the selected camera, including tests. A failed delivery to Home Assistant cannot trigger a notification until delivery succeeds. Use one notification rule per camera. Copy the YAML into the corresponding existing sections, reuse the REST command for additional triggers on that camera, validate the configuration and restart Home Assistant.
 
 Store the full value `Bearer YOUR_KEY` as `voluspa_authorization` in Home Assistant's secrets.yaml. In the manual example below, replace local-voluspa with the installed app ID with underscores converted to hyphens. Replace both entity IDs with your own. The following example belongs in configuration.yaml, merged with any existing sections.
 
@@ -64,7 +74,8 @@ Open Voluspa from Settings → Apps and select **Open Web UI**. Enable **Show in
 
 - **People** supports multiple JPEG and PNG references per person. Select several files at once or add more in stages. Remove unwanted previews before saving. Use one clear face per picture. Successful uploads are kept if another file fails.
 - **Tags** suggests existing labels as you type. Select a suggestion or use the arrow keys and Enter. Enter or comma adds a new chip. Remove chips with × or use Backspace on an empty field. Up to 30 tags are supported per person.
-- **Analyze photos** submits one event per uploaded file. A configured camera can also supply one snapshot. **Events** supports name, tag, camera and date filtering. Open an event to see the original with optional boxes.
+- **Analyze photos** submits one event per uploaded file. A configured camera can also supply one snapshot. **Events** supports name, tag, camera, date, event ID and request ID filtering. Open an event to see the original with optional boxes.
+- **Retrying delivery** finds results that Home Assistant has yet to acknowledge. Expand the Home Assistant section in event details to check attempts or choose **Retry delivery now** during backoff. This sends the stored result again with the same event ID. It takes no new photo. Deduplicate automations by event ID in case the original acknowledgement was lost. Delivery confirms receipt only.
 - **Review** shows events with unassigned faces. Select a face and save it under a new or existing name. The crop must contain exactly one detectable face. References survive event expiry. Manual assignments are displayed separately from the original automation result.
 - **Settings** changes overlay colors and inclusive thresholds. Defaults are red through 20, orange between limits and green from 80. Gray means there is no reference score. Change retention and matching options in the app configuration.
 

@@ -54,3 +54,49 @@ test("discovery shows empty results and can retry a failed lookup", async () => 
   await flushPromises();
   expect(w.text()).toContain("No cameras found");
 });
+
+test("preselecting a test camera requires a separate action and preserves setup", async () => {
+  const w = mount(CameraSetup, {
+    props: {
+      allowed: ["camera.front_door", "camera.side"],
+      load: async () => data,
+    },
+  });
+  await w.get("button").trigger("click");
+  await flushPromises();
+  expect(w.emitted("test")).toBeUndefined();
+  await w.findAll("button")[1].trigger("click");
+  expect(w.emitted("test")).toEqual([["camera.front_door"]]);
+  await w.get("select").setValue("camera.side");
+  expect(w.text()).not.toContain("Test snapshot");
+});
+
+test("supports event entities, cooldown and optional notifications", async () => {
+  const w = mount(CameraSetup, {
+    props: {
+      allowed: ["camera.front_door"],
+      load: async () => ({
+        ...data,
+        triggers: ["event.door", "input_button.test"],
+      }),
+    },
+  });
+  await w.get("button").trigger("click");
+  await flushPromises();
+  await w.findAll("select")[1].setValue("event.door");
+  expect(w.get("pre").text()).toContain("trigger.from_state is not none");
+  expect(w.get("pre").text()).not.toContain("persistent_notification");
+  await w.get("input").setValue("8");
+  await w.findAll("select")[2].setValue("unknown");
+  const yaml = w.get("pre").text();
+  expect(yaml).toContain("seconds: 8");
+  expect(yaml).toContain("mode: single");
+  expect(yaml).toContain("event_type: voluspa_result");
+  expect(yaml).toContain("source: camera.front_door");
+  expect(yaml).toContain("selectattr('name', 'none')");
+  await w.get("input").setValue("3601");
+  expect(w.find("pre").exists()).toBe(false);
+  await w.get("input").setValue("0");
+  await w.findAll("select")[1].setValue("input_button.test");
+  expect(w.get("pre").text()).toContain("entity_id: input_button.test");
+});
