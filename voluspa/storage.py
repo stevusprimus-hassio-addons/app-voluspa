@@ -8,11 +8,13 @@ from contextlib import contextmanager
 
 from fastapi import HTTPException
 
+from .notification import NotificationImages
 from .sessions import Profile, ProfileRequest
 
 
 class Store:
-    def __init__(self, path, days, mb):
+    def __init__(self, path, days, mb, notification_images=False):
+        self.media = NotificationImages(path.parent, notification_images)
         self.path = path
         self.cleanup_failed = False
         self.days = days
@@ -135,6 +137,7 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             before = db.execute("SELECT count(*) FROM events").fetchone()[0]
             self.prune(db, maintenance=True)
+            self.media.cleanup(db)
             after = db.execute("SELECT count(*) FROM events").fetchone()[0]
             db.execute("PRAGMA incremental_vacuum(256)")
         self.cleanup_failed = False

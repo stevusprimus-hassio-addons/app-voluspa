@@ -7,21 +7,23 @@ set -euo pipefail
 : "${AUTOMATION_YAML:?Set AUTOMATION_YAML to the generated test YAML}"
 work=$(mktemp -d)
 network=$(docker network create --internal "voluspa-test-$$")
+media=$(docker volume create)
 core=""
 app=""
 cleanup() {
   if [[ -n "$core" ]]; then docker rm -fv "$core" >/dev/null; fi
   if [[ -n "$app" ]]; then docker rm -fv "$app" >/dev/null; fi
+  docker volume rm "$media" >/dev/null
   docker network rm "$network" >/dev/null
   rm -f "$work/options.json"
   rmdir "$work"
 }
 trap cleanup EXIT
-echo '{"api_key":"smoke-test-not-a-real-credential","cameras":["camera.front"]}' > "$work/options.json"
-app=$(docker create --network "$network" --network-alias local-voluspa \
+echo '{"api_key":"smoke-test-not-a-real-credential","cameras":["camera.front"],"notification_images":true}' > "$work/options.json"
+app=$(docker create -v "$media:/media" --network "$network" --network-alias local-voluspa \
   -e SUPERVISOR_TOKEN=smoke-supervisor -e VOLUSPA_DATA=/tmp "$VOLUSPA_IMAGE")
 docker cp "$work/options.json" "$app:/tmp/options.json"
-core=$(docker create --network "$network" --network-alias supervisor \
+core=$(docker create -v "$media:/media" --network "$network" --network-alias supervisor \
   --entrypoint python "$HA_IMAGE" /smoke.py)
 docker cp "$VOLUSPA_TEST_IMAGE" "$core:/fixture.png"
 docker cp "$AUTOMATION_YAML" "$core:/automation.yaml"

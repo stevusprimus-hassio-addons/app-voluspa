@@ -161,6 +161,7 @@ def install(app: FastAPI, worker, ready, decode):
         return dict(events=events, profiles=profiles, usage=usage, people=list(people.values()),
                     display=json.loads(pref[0]) if pref else Display().model_dump(),
                     cameras=worker.settings.get("cameras", []), days=store.days,
+                    notification_images=store.media.enabled,
                     storage=store.limit // 1024**2,
                     provider="aws" if worker.cloud else "local", detection=worker.detection,
                     cloud=dict(status=worker.cloud.status, region=worker.cloud.region,
@@ -250,6 +251,7 @@ def install(app: FastAPI, worker, ready, decode):
         with store.db() as db:
             count = db.executemany("DELETE FROM events WHERE id=? AND result IS NOT NULL",
                                    [(key,) for key in set(keys)]).rowcount
+            store.media.cleanup(db)
         return {"removed": count}
 
     @app.post("/ui/assign/{key}/{index}")
@@ -302,6 +304,7 @@ def install(app: FastAPI, worker, ready, decode):
                     if set(purge) != linked:
                         raise HTTPException(409, "Linked events changed. Refresh and retry.")
                     db.executemany("DELETE FROM events WHERE id=?", [(k,) for k in linked])
+                    store.media.cleanup(db)
                 db.execute("INSERT OR IGNORE INTO dismissed SELECT event,face FROM reviews WHERE name=?", (name,))
                 db.execute("DELETE FROM refs WHERE name=?", (name,))
                 db.execute("DELETE FROM people WHERE name=?", (name,))
@@ -318,3 +321,4 @@ def install(app: FastAPI, worker, ready, decode):
     def delete_event(key: str):
         with store.db() as db:
             db.execute("DELETE FROM events WHERE id=? AND result IS NOT NULL", (key,))
+            store.media.cleanup(db)

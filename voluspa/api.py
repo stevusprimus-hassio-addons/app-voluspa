@@ -242,6 +242,7 @@ class Worker:
                                    (row["id"], i, face["name"]))
                 db.execute("INSERT OR REPLACE INTO comparisons VALUES (?,?)",
                            (row["id"], json.dumps(reports)))
+            self.store.media.attach(db, result, decode)
             db.execute("UPDATE events SET result=?,notify=? WHERE id=?",
                        (json.dumps(result), time.time() if self.client and not result.get("test") else None, row["id"]))
 
@@ -311,7 +312,8 @@ def create_app(directory=None, transport=None):
     key = settings.get("api_key") or os.getenv("VOLUSPA_API_KEY", "")
     if len(key) < 24 or not key.isascii() or not key.isprintable():
         raise RuntimeError("Configure api_key with at least 24 printable ASCII characters")
-    store = Store(root / "voluspa.db", settings.get("retention_days", 7), settings.get("storage_mb", 512))
+    store = Store(root / "voluspa.db", settings.get("retention_days", 7), settings.get("storage_mb", 512),
+                  settings.get("notification_images") is True)
     token = os.getenv("SUPERVISOR_TOKEN")
     client = httpx.Client(base_url="http://supervisor/core/api/", trust_env=False,
                           headers={"Authorization": f"Bearer {token}"}, timeout=8,
