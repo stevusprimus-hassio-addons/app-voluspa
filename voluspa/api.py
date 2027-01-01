@@ -21,6 +21,7 @@ from PIL import Image, ImageOps
 
 from .recognition import Engine, compare
 from .storage import Store
+from .sessions import SessionRequest, advance, quality
 from .rekognition import Rekognition, CloudError
 
 LIMIT = 8 * 1024**2
@@ -189,17 +190,27 @@ class Worker:
         start = time.monotonic()
         result = dict(schema_version=1, provider="aws" if self.cloud else "local", event_id=row["id"], source=row["source"],
                       request_id=row["request_id"], created=row["created"], faces=[])
+        started = time.time()
+        session = row["state"] is not None
+        expired = session and started > row["due"] + 30
+        reports, data, score = [], None, 0.
         try:
-            data = row["image"]
-            if data is None:
-                data = self.snapshot(row["source"])
-                with self.store.db() as db:
-                    self.store.prune(db, len(data))
-                    db.execute("UPDATE events SET image=? WHERE id=?", (data, row["id"]))
-            image = decode(data)
-            faces, reports = self.analyze(image)
-            result.update(status="completed", faces=faces,
-                          image=dict(width=image.shape[1], height=image.shape[0]))
+            if expired:
+                result.update(status="failed", error="session_expired")
+            else:
+                data = None if session else row["image"]
+                if data is None:
+                    data = self.snapshot(row["source"])
+                    if not session:
+                        with self.store.db() as db:
+                            self.store.prune(db, len(data))
+                            db.execute("UPDATE events SET image=? WHERE id=?", (data, row["id"]))
+                image = decode(data)
+                faces, reports = self.analyze(image)
+                if session and faces:
+                    score = quality(image, faces)
+                result.update(status="completed", faces=faces,
+                              image=dict(width=image.shape[1], height=image.shape[0]))
         except CloudError as error:
             result.update(status="failed", error=str(error))
         except httpx.TimeoutException:
@@ -213,6 +224,12 @@ class Worker:
             result.update(status="failed", error="inference_failed")
         result["duration_ms"] = round((time.monotonic() - start) * 1000)
         with self.store.db() as db:
+            if session:
+                db.execute("BEGIN IMMEDIATE")
+                final = advance(self.store, db, row, result, reports, data, score, started, expired)
+                if final is None:
+                    return
+                result, reports = final
             if result["status"] == "completed" and reports:
                 for i, face in enumerate(result["faces"]):
                     if face["name"]:
@@ -258,8 +275,7 @@ class Worker:
                 if time.monotonic() >= sweep:
                     sweep = time.monotonic() + self.maintain()
                 try:
-                    with self.store.db() as db:
-                        job = db.execute("SELECT * FROM events WHERE result IS NULL ORDER BY created LIMIT 1").fetchone()
+                    job = self.store.next_job()
                     if job:
                         self.process(job)
                     # Camera storage may prune a pending notification. Fetch only
@@ -334,6 +350,14 @@ def create_app(directory=None, transport=None):
     @app.post("/v1/references", dependencies=[Depends(auth)], status_code=201)
     async def reference(request: Request, name: str):
         return await run_in_threadpool(worker.enroll, name, await upload(request))
+
+    @app.post("/v1/sessions", dependencies=[Depends(auth)], status_code=202)
+    def start_session(options: SessionRequest):
+        if options.camera not in settings.get("cameras", []):
+            raise HTTPException(403, "Camera not allowed")
+        if not client:
+            raise HTTPException(503, "Core unavailable")
+        return store.start_session(options)
 
     @app.post("/v1/recognize", dependencies=[Depends(auth)], status_code=202)
     async def recognize(request: Request, request_id: str, camera: str | None = None):

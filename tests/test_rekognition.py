@@ -91,9 +91,7 @@ class RekognitionTests(unittest.TestCase):
             self.assertEqual(search.call_count, 2)
         self.stub.add_client_error("search_faces_by_image", service_error_code="AccessDeniedException")
         key = self.store.submit("fail", "upload", photo)
-        with self.store.db() as db:
-            row = db.execute("SELECT * FROM events WHERE id=?", (key,)).fetchone()
-        self.worker.process(row)
+        self.worker.process(self.store.next_job())
         self.assertEqual(self.store.get(key)["error"], "aws_search_failed")
         self.assertFalse(self.store.get(key)["faces"])
         for delete in (False, True):

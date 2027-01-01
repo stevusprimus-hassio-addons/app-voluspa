@@ -94,7 +94,8 @@ def install(app: FastAPI, worker, ready, decode):
             for row in db.execute("SELECT id,name FROM refs ORDER BY rowid DESC"):
                 people[row["name"]]["refs"].append(row["id"])
             pref = db.execute("SELECT value FROM preferences WHERE id=1").fetchone()
-            rows = db.execute("""SELECT id,request_id,source,created,result,notify,attempts FROM events
+            rows = db.execute("""SELECT id,request_id,source,created,result,notify,attempts,s.state,s.due
+                                 FROM events LEFT JOIN sessions s ON s.event=events.id
                                  ORDER BY created DESC""").fetchall()
             dismissed = set(map(tuple, db.execute("SELECT event,face FROM dismissed")))
             matched = {(r[0], r[1]): r[2] for r in db.execute("SELECT * FROM matches")}
@@ -102,8 +103,7 @@ def install(app: FastAPI, worker, ready, decode):
         events = []
         for row in rows:
             item = json.loads(row["result"]) if row["result"] else dict(
-                event_id=row["id"], source=row["source"], created=row["created"],
-                request_id=row["request_id"], status="queued", faces=[])
+                **store.pending(row), source=row["source"], created=row["created"], faces=[])
             if row["notify"] is not None:
                 delivery = "retrying" if row["attempts"] else "pending"
             elif row["attempts"]:

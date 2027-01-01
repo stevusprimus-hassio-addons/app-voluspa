@@ -109,6 +109,37 @@ curl -fsS -H "$auth" "$base/v1/events/REPLACE_WITH_EVENT_ID"
 - With Core connected, completed and failed results are posted as voluspa_result. Delivery retries with backoff while retained. Deduplicate by event_id. Camera capture occurs when the worker processes the job.
 - SQLite stores original images and metadata unencrypted in /data/voluspa.db. Protect this directory and backups. Completed and failed events expire after retention_days (default 7) or sooner when storage_mb (default 512 MiB) requires oldest-first eviction. The budget counts event image bytes only. References, database overhead and backups are separate. Pending jobs survive restart. Cleanup runs on submission and every five minutes.
 
+## Recognition sessions
+
+Use a session for motion at a doorbell. The ring automation can continue independently. The single-photo endpoint and generated single-shot automations still work as before. Back up app data before upgrading. The first startup migrates SQLite to version 5. Restore the earlier backup if rolling back to a version 4 database reader.
+
+Send a JSON body to `POST /v1/sessions` with the same bearer key as other API requests. Use an allowlisted camera and a unique request ID for each movement event. Keep that ID stable when retrying the same request.
+
+```json
+{
+  "camera": "camera.alp_600_profile_0",
+  "request_id": "motion-001",
+  "initial_delay": 2,
+  "interval": 2,
+  "max_attempts": 10
+}
+```
+
+The last three fields are optional. The example shows their defaults. Use whole seconds for the initial delay (0–60) and interval (1–60), and 1–60 attempts. Captures start around seconds 2, 4, …, 20 by default. Slow requests or a busy worker can delay them. Voluspa never runs concurrent attempts for one session. Each attempt can incur AWS charges if cloud recognition is enabled and faces are detected locally.
+
+HTTP 202 returns `session_id` (also the `event_id`), the original `request_id` and `merged`. Additional motion on the same camera joins the running session without extending it or changing its settings. Replaying any of those request IDs returns the same event while retained. A conflicting use on another camera or across session and single-shot APIs returns HTTP 409.
+
+Poll `GET /v1/events/{event_id}` for progress or listen for `voluspa_result`. A queued session exposes `attempts`, `max_attempts` and `next_capture` (Unix seconds). One final result is published per session. Deduplicate delivery retries by event ID. Filter for `session_id` and the expected source to distinguish sessions from manual tests.
+
+| Outcome | Meaning |
+| --- | --- |
+| `recognized` | At least one person matched. Capture stops immediately and the full frame with all faces is kept. |
+| `unknown` | No match. Voluspa keeps the best unknown frame and its original comparisons. |
+| `no_face` | At least one successful attempt, no faces. Only event metadata is kept. |
+| `failed` | All attempts failed or the session expired without a candidate. Check `error`. |
+
+Unknown pictures are ranked by the best face in each frame using crop size, sharpness and detection confidence. Ties keep the earlier picture. The selected frame's `selected_attempt` and `captured` identify its attempt number and timestamp. `elapsed_ms` covers the session and `failed_attempts` counts errors. Failed captures count toward the limit. The current candidate survives a restart. If a scheduled attempt is more than 30 seconds overdue, the session ends with `expired: true` without taking another picture. Ignore expired and stale results for time-sensitive actions.
+
 ## Reading a comparison
 
 Overview, Events and Review show the original face boxes and best score. Select a face in Event details to see every reference ranked by cosine similarity, including photos of the same person. For local SFace, similarity is shown as a percentage, not a probability. The card rounds to whole percentages and floors negative scores at zero. The list shows signed values to one decimal place.

@@ -17,7 +17,7 @@ class Store:
         self.limit = mb * 1024**2
         with self.db() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 4:
+            if version > 5:
                 raise RuntimeError("Database is newer than this app")
             if version == 0:
                 db.executescript("""
@@ -68,6 +68,21 @@ class Store:
                     JOIN people p ON p.name=json_extract(f.value,'$.name');
                     CREATE INDEX matches_by_name ON matches(name);
                     PRAGMA user_version=4;
+                    COMMIT;
+                """)
+
+            if version < 5:
+                db.executescript("""
+                    BEGIN;
+                    CREATE TABLE IF NOT EXISTS sessions(
+                        event TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+                        due REAL NOT NULL, state TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS session_requests(
+                        request_id TEXT PRIMARY KEY,
+                        event TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE);
+                    CREATE INDEX IF NOT EXISTS session_requests_event ON session_requests(event);
+                    CREATE INDEX IF NOT EXISTS pending_events ON events(created) WHERE result IS NULL;
+                    PRAGMA user_version=5;
                     COMMIT;
                 """)
 
@@ -123,25 +138,73 @@ class Store:
         if not maintenance and used + reserve > self.limit:
             raise HTTPException(503, "Event image budget exhausted")
 
+    def _enqueue(self, db, request_id, source, image):
+        if db.execute("SELECT count(*) FROM events WHERE result IS NULL").fetchone()[0] >= 16:
+            raise HTTPException(429, "Queue full")
+        self.prune(db, len(image or b""))
+        key = uuid.uuid4().hex
+        db.execute("INSERT INTO events(id,request_id,created,source,image) VALUES(?,?,?,?,?)",
+                   (key, request_id, time.time(), source, image))
+        return key
+
     def submit(self, request_id, source, image):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM session_requests WHERE request_id=?", (request_id,)).fetchone():
+                raise HTTPException(409, "Request ID belongs to a session")
             existing = db.execute("SELECT id FROM events WHERE request_id=?", (request_id,)).fetchone()
             if existing:
                 return existing[0]
-            if db.execute("SELECT count(*) FROM events WHERE result IS NULL").fetchone()[0] >= 16:
-                raise HTTPException(429, "Queue full")
-            self.prune(db, len(image or b""))
-            key = uuid.uuid4().hex
-            db.execute("INSERT INTO events(id,request_id,created,source,image) VALUES(?,?,?,?,?)",
-                       (key, request_id, time.time(), source, image))
-            return key
+            return self._enqueue(db, request_id, source, image)
+
+    def start_session(self, options):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            request, camera = options.request_id, options.camera
+            existing = db.execute("""SELECT e.id,e.source,e.request_id FROM session_requests r JOIN events e ON e.id=r.event
+                                     WHERE r.request_id=?""", (request,)).fetchone()
+            if existing and existing["source"] != camera:
+                raise HTTPException(409, "Request ID belongs to another camera")
+            if not existing:
+                if db.execute("SELECT 1 FROM events WHERE request_id=?", (request,)).fetchone():
+                    raise HTTPException(409, "Request ID belongs to a single capture")
+                existing = db.execute("""SELECT e.id,e.request_id FROM sessions s JOIN events e ON e.id=s.event
+                                         WHERE e.source=?""", (camera,)).fetchone()
+                if not existing:
+                    key = self._enqueue(db, request, camera, None)
+                    state = dict(attempts=0, errors=0, interval=options.interval,
+                                 max_attempts=options.max_attempts, best=None)
+                    db.execute("INSERT INTO sessions VALUES(?,?,?)",
+                               (key, time.time() + options.initial_delay, json.dumps(state)))
+                    existing = {"id": key, "request_id": request}
+                db.execute("INSERT INTO session_requests VALUES(?,?)", (request, existing["id"]))
+            canonical, key = existing["request_id"], existing["id"]
+            return dict(session_id=key, event_id=key, request_id=canonical, merged=canonical != request)
+
+    def next_job(self):
+        with self.db() as db:
+            return db.execute("""SELECT e.id,e.source,e.created,e.request_id,s.state,s.due,
+                                        CASE WHEN s.event IS NULL THEN e.image END AS image,
+                                        coalesce(length(e.image),0) AS image_size
+                                 FROM events e LEFT JOIN sessions s ON s.event=e.id
+                                 WHERE e.result IS NULL AND (s.due IS NULL OR s.due<=?)
+                                 ORDER BY coalesce(s.due,e.created),e.rowid LIMIT 1""", (time.time(),)).fetchone()
+
+    @staticmethod
+    def pending(row):
+        item = dict(event_id=row["id"], request_id=row["request_id"], status="queued")
+        if row["state"]:
+            state = json.loads(row["state"])
+            item.update(session_id=row["id"], attempts=state["attempts"],
+                        max_attempts=state["max_attempts"], next_capture=row["due"])
+        return item
 
     def get(self, key):
         with self.db() as db:
-            row = db.execute("SELECT result,request_id FROM events WHERE id=?", (key,)).fetchone()
+            row = db.execute("""SELECT e.id,e.request_id,e.result,s.state,s.due FROM events e
+                                LEFT JOIN sessions s ON s.event=e.id WHERE e.id=?""", (key,)).fetchone()
         if not row:
             raise HTTPException(404, "Unknown event")
         if row["result"]:
             return json.loads(row["result"])
-        return dict(event_id=key, request_id=row["request_id"], status="queued")
+        return self.pending(row)
