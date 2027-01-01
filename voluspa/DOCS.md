@@ -18,7 +18,9 @@ To roll back, stop the app and restore its pre-upgrade backup on the test instan
 
 Set `api_key` to a random secret of at least 24 printable ASCII characters. Generate one with `openssl rand -hex 32`. Put only permitted camera entity IDs in `cameras`. Restart after changing options. Keep the Supervisor token private. The app uses it for the [Core proxy](https://contributors.home-assistant.io/apps/guides/communication/), which grants administrative access.
 
-Store the full value `Bearer YOUR_KEY` as `voluspa_authorization` in Home Assistant's secrets.yaml. Replace local-voluspa with the installed app ID with underscores converted to hyphens. Replace both entity IDs with your own. The following example belongs in configuration.yaml, merged with any existing sections.
+Open **Voluspa → Settings → Camera automations → Find cameras**. This reads camera and binary sensor IDs and camera availability from Home Assistant on demand. It takes no snapshots and never adds a camera to the allowlist. Select an allowed camera and a binary sensor for a doorbell or motion trigger. Copy the generated YAML and merge it into your existing configuration. A transition from off to on requests a single snapshot. Each camera, sensor and transition time gets a distinct request ID so simultaneous cameras can share one trigger.
+
+Store the full value `Bearer YOUR_KEY` as `voluspa_authorization` in Home Assistant's secrets.yaml. In the manual example below, replace local-voluspa with the installed app ID with underscores converted to hyphens. Replace both entity IDs with your own. The following example belongs in configuration.yaml, merged with any existing sections.
 
 ```yaml
 rest_command:
@@ -33,11 +35,12 @@ automation:
     triggers:
       - trigger: state
         entity_id: binary_sensor.doorbell
+        from: "off"
         to: "on"
     actions:
       - action: rest_command.voluspa_door
         data:
-          request_id: "{{ trigger.to_state.context.id }}"
+          request_id: "{{ ('camera.front_door:' ~ trigger.entity_id ~ ':' ~ trigger.to_state.last_changed.isoformat()) | sha256 }}"
   - alias: Report Voluspa results
     triggers:
       - trigger: event
