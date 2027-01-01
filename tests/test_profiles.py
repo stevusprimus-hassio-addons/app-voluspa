@@ -48,6 +48,21 @@ class Profiles(unittest.TestCase):
             time.sleep(.04)
         self.fail("Worker did not start")
 
+    def test_capabilities(self):
+        with self.client() as c:
+            self.ready(c)
+            self.assertEqual(c.post("/ui/profiles", json=self.profile).status_code, 201)
+        with self.client(ingress=False) as c:
+            self.ready(c)
+            url = "/v1/capabilities"
+            self.assertEqual(c.get(url, headers={"Authorization": ""}).status_code, 401)
+            self.assertEqual(c.get(url).json(), dict(app="voluspa", api_version=1,
+                             cameras=["camera.front"], profiles=["alp600"], provider="local"))
+        with self.client(allowed=False, ingress=False) as c:
+            self.ready(c)
+            self.assertEqual(c.get(url).json()["profiles"], [])
+            self.assertEqual(c.get(url).json()["cameras"], [])
+
     def test_management(self):
         with self.client(ingress=False) as c:
             self.assertEqual(c.post("/ui/profiles", json=self.profile).status_code, 403)

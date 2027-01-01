@@ -354,6 +354,15 @@ def create_app(directory=None, transport=None):
             raise HTTPException(401, "Invalid API key")
         ready()
 
+    @app.get("/v1/capabilities", dependencies=[Depends(auth)])
+    def capabilities():
+        cameras = settings.get("cameras", [])
+        with store.db() as db:
+            profiles = [row["id"] for row in db.execute("SELECT id,config FROM profiles ORDER BY id")
+                        if json.loads(row["config"])["camera"] in cameras]
+        return dict(app="voluspa", api_version=1, cameras=cameras, profiles=profiles,
+                    provider="aws" if worker.cloud else "local")
+
     @app.post("/v1/references", dependencies=[Depends(auth)], status_code=201)
     async def reference(request: Request, name: str):
         return await run_in_threadpool(worker.enroll, name, await upload(request))
