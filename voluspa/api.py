@@ -21,7 +21,7 @@ from PIL import Image, ImageOps
 
 from .recognition import Engine, compare
 from .storage import Store
-from .sessions import SessionRequest, advance, quality
+from .sessions import ProfileRequest, SessionRequest, advance, quality
 from .rekognition import Rekognition, CloudError
 
 LIMIT = 8 * 1024**2
@@ -238,7 +238,7 @@ class Worker:
                 db.execute("INSERT OR REPLACE INTO comparisons VALUES (?,?)",
                            (row["id"], json.dumps(reports)))
             db.execute("UPDATE events SET result=?,notify=? WHERE id=?",
-                       (json.dumps(result), time.time() if self.client else None, row["id"]))
+                       (json.dumps(result), time.time() if self.client and not result.get("test") else None, row["id"]))
 
     def publish(self, row):
         retry = None
@@ -352,12 +352,10 @@ def create_app(directory=None, transport=None):
         return await run_in_threadpool(worker.enroll, name, await upload(request))
 
     @app.post("/v1/sessions", dependencies=[Depends(auth)], status_code=202)
-    def start_session(options: SessionRequest):
-        if options.camera not in settings.get("cameras", []):
-            raise HTTPException(403, "Camera not allowed")
+    def start_session(options: SessionRequest | ProfileRequest):
         if not client:
             raise HTTPException(503, "Core unavailable")
-        return store.start_session(options)
+        return store.start_session(options, settings.get("cameras", []))
 
     @app.post("/v1/recognize", dependencies=[Depends(auth)], status_code=202)
     async def recognize(request: Request, request_id: str, camera: str | None = None):

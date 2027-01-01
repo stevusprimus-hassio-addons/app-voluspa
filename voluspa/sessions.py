@@ -7,13 +7,26 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class SessionRequest(BaseModel):
+class CaptureSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     camera: str = Field(pattern=r"^camera\.[a-z0-9_]+$")
-    request_id: str = Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
     initial_delay: int = Field(default=2, ge=0, le=60)
     interval: int = Field(default=2, ge=1, le=60)
     max_attempts: int = Field(default=10, ge=1, le=60)
+
+
+class SessionRequest(CaptureSettings):
+    request_id: str = Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
+
+
+class Profile(CaptureSettings):
+    profile: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+
+
+class ProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    profile: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    request_id: str = Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
 
 
 def quality(image, faces):
@@ -76,4 +89,8 @@ def advance(store, db, row, result, reports, data, score, started, expired):
     result.update(session_id=key, outcome=outcome, attempts=state["attempts"],
                   max_attempts=state["max_attempts"], failed_attempts=state["errors"],
                   expired=expired, elapsed_ms=round(1000 * (time.time() - row["created"])))
+    if state.get("profile"):
+        result["profile"] = state["profile"]
+    if state.get("test"):
+        result["test"] = True
     return result, reports

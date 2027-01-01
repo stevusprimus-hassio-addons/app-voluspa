@@ -107,7 +107,7 @@ async def test(root):
                 started = asyncio.get_running_loop().time()
                 for request_id in ("motion", "overlap"):
                     async with client.post(BASE + "/v1/sessions", json={
-                        "camera": "camera.front", "request_id": request_id
+                        "profile": "front", "request_id": request_id
                     }) as response:
                         job = await response.json()
                         if request_id == "motion":
@@ -117,6 +117,7 @@ async def test(root):
                 result = await asyncio.wait_for(results.get(), 40)
                 elapsed = asyncio.get_running_loop().time() - started
                 assert result["session_id"] == session and result["attempts"] == 10
+                assert result["profile"] == "front"
                 assert result["outcome"] == "unknown" and result["selected_attempt"] == 1
                 assert len(requests) == 11 and elapsed >= 19.9
                 await hass.async_block_till_done()
