@@ -19,7 +19,7 @@ class Store:
         self.limit = mb * 1024**2
         with self.db() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 6:
+            if version > 7:
                 raise RuntimeError("Database is newer than this app")
             if version == 0:
                 db.executescript("""
@@ -93,6 +93,14 @@ class Store:
                     BEGIN;
                     CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, config TEXT NOT NULL);
                     PRAGMA user_version=6;
+                    COMMIT;
+                """)
+
+            if version < 7:
+                db.executescript("""
+                    BEGIN;
+                    ALTER TABLE people ADD COLUMN greeting_name TEXT;
+                    PRAGMA user_version=7;
                     COMMIT;
                 """)
 

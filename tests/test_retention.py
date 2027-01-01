@@ -92,7 +92,12 @@ class Retention(unittest.TestCase):
             Image.new("RGB",(80,80)).save(image,"PNG")
             db.execute("INSERT INTO refs VALUES('r','Sam',?)",(image.getvalue(),))
             db.execute("UPDATE events SET result=json_set(result,'$.faces[0].name',null) WHERE id='other'")
-            db.executescript("DROP TABLE dismissed; DROP TABLE matches; PRAGMA user_version=3;")
+            db.executescript("""
+                DROP TABLE dismissed;
+                DROP TABLE matches;
+                ALTER TABLE people DROP COLUMN greeting_name;
+                PRAGMA user_version=3;
+            """)
         def enroll(engine, name, image):
             engine.gallery[name] = [None]
         with patch.object(Engine, "enroll", enroll), TestClient(create_app(self.root),client=("172.30.32.2",123),

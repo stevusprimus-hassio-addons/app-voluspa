@@ -30,7 +30,7 @@ docker start "$app" >/dev/null
 # The isolated network has no Supervisor ingress proxy. Seed a saved profile
 # in the disposable database before Core makes any requests.
 docker exec "$app" python -c '
-import time, urllib.request
+import json, time, urllib.request
 from voluspa.sessions import Profile
 import sqlite3
 for _ in range(60):
@@ -43,6 +43,8 @@ else:
     raise RuntimeError("Voluspa did not start")
 profile = Profile(profile="front", camera="camera.front")
 with sqlite3.connect("/tmp/voluspa.db") as db:
+    db.execute("INSERT INTO people(name,greeting_name,tags) VALUES(?,?,?)",
+               ("Demo", "Alex", json.dumps(["Greet", "DoorOpen"])))
     db.execute("INSERT INTO profiles VALUES(?,?)", (profile.profile, profile.model_dump_json()))
 '
 if ! timeout 90 docker start -a "$core" || [[ $(docker inspect -f '{{.State.ExitCode}}' "$core") != 0 ]]; then
