@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Comparisons from "./Comparisons.vue";
+import RecognitionProfiles, { type Profile } from "./RecognitionProfiles.vue";
 import CameraSetup from "./CameraSetup.vue";
 import eyeIcon from "./voluspa.svg";
 import { bytes, scoreColor, labelStyle } from "./review";
@@ -43,6 +44,9 @@ type Shot = {
   provider?: string;
   event_id: string;
   session_id?: string;
+  profile?: string;
+  test?: boolean;
+  outcome?: string;
   attempts?: number;
   max_attempts?: number;
   selected_attempt?: number;
@@ -71,6 +75,7 @@ type Display = {
   red: string;
 };
 type State = {
+  profiles: Profile[];
   events: Shot[];
   people: Person[];
   display: Display;
@@ -286,6 +291,7 @@ const filtered = computed(() =>
       matches([
         e.event_id,
         e.request_id,
+        e.profile || "",
         source(e),
         e.source,
         ...e.faces.flatMap((f) => {
@@ -428,6 +434,10 @@ function select(i: number) {
   index.value = i;
   name.value = existing.value = "";
   tags.value = [];
+}
+function openTest(id: string) {
+  const event = events.value.find((e) => e.event_id === id);
+  if (event) detail(event);
 }
 function detail(e: Shot) {
   shot.value = e;
@@ -831,8 +841,8 @@ function save() {
                 <strong>{{ source(e) }}</strong><small>{{ when(e) }}</small>
               </div>
               <small v-if="e.session_id"
-                >Session · {{ e.attempts }} /
-                {{ e.max_attempts }} attempts</small
+                >{{ e.test ? "Test" : "Session" }} {{ e.profile }} ·
+                {{ e.attempts }} / {{ e.max_attempts }} attempts</small
               >
               <p>
                 {{
@@ -939,6 +949,15 @@ function save() {
             <Check />Save changes
           </button>
         </form>
+        <RecognitionProfiles
+          :profiles="state.profiles || []"
+          :allowed="state.cameras"
+          :cloud="!!state.cloud"
+          :events="events"
+          :api="api"
+          :refresh="refresh"
+          @open="openTest"
+        />
         <CameraSetup
           :allowed="state.cameras"
           :load="() => api('ui/cameras')"
@@ -1224,7 +1243,8 @@ function save() {
         {{ when(shot) }} · {{ shot.duration_ms || 0 }} ms
       </p>
       <p v-if="shot.session_id">
-        Session · {{ shot.attempts }} / {{ shot.max_attempts }} attempts
+        {{ shot.test ? "Test" : "Session" }} {{ shot.profile }} ·
+        {{ shot.attempts }} / {{ shot.max_attempts }} attempts
         <span v-if="shot.selected_attempt">
           · Photo from attempt {{ shot.selected_attempt }}</span
         >

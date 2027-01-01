@@ -8,6 +8,8 @@ from contextlib import contextmanager
 
 from fastapi import HTTPException
 
+from .sessions import Profile, ProfileRequest
+
 
 class Store:
     def __init__(self, path, days, mb):
@@ -17,7 +19,7 @@ class Store:
         self.limit = mb * 1024**2
         with self.db() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 5:
+            if version > 6:
                 raise RuntimeError("Database is newer than this app")
             if version == 0:
                 db.executescript("""
@@ -83,6 +85,14 @@ class Store:
                     CREATE INDEX IF NOT EXISTS session_requests_event ON session_requests(event);
                     CREATE INDEX IF NOT EXISTS pending_events ON events(created) WHERE result IS NULL;
                     PRAGMA user_version=5;
+                    COMMIT;
+                """)
+
+            if version < 6:
+                db.executescript("""
+                    BEGIN;
+                    CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, config TEXT NOT NULL);
+                    PRAGMA user_version=6;
                     COMMIT;
                 """)
 
@@ -157,10 +167,24 @@ class Store:
                 return existing[0]
             return self._enqueue(db, request_id, source, image)
 
-    def start_session(self, options):
+    def start_session(self, options, allowed=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            request, camera = options.request_id, options.camera
+            test = isinstance(options, Profile)
+            request = "test-" + uuid.uuid4().hex if test else options.request_id
+            profile = None
+            if isinstance(options, (ProfileRequest, Profile)):
+                profile = options.profile
+                saved = db.execute("SELECT config FROM profiles WHERE id=?", (profile,)).fetchone()
+                if not saved:
+                    raise HTTPException(404, "Recognition profile not found")
+                config = Profile.model_validate_json(saved["config"])
+                if test and config != options:
+                    raise HTTPException(409, "Profile changed. Review the current settings before testing")
+                options = config
+            camera = options.camera
+            if allowed is not None and camera not in allowed:
+                raise HTTPException(403, "Camera not allowed")
             existing = db.execute("""SELECT e.id,e.source,e.request_id FROM session_requests r JOIN events e ON e.id=r.event
                                      WHERE r.request_id=?""", (request,)).fetchone()
             if existing and existing["source"] != camera:
@@ -169,11 +193,14 @@ class Store:
                 if db.execute("SELECT 1 FROM events WHERE request_id=?", (request,)).fetchone():
                     raise HTTPException(409, "Request ID belongs to a single capture")
                 existing = db.execute("""SELECT e.id,e.request_id FROM sessions s JOIN events e ON e.id=s.event
-                                         WHERE e.source=?""", (camera,)).fetchone()
+                                         WHERE e.source=? AND coalesce(json_extract(s.state,'$.test'),0)=?
+                                         """, (camera, test)).fetchone()
+                if existing and test:
+                    raise HTTPException(409, "A test is already running on this camera")
                 if not existing:
                     key = self._enqueue(db, request, camera, None)
                     state = dict(attempts=0, errors=0, interval=options.interval,
-                                 max_attempts=options.max_attempts, best=None)
+                                 max_attempts=options.max_attempts, best=None, profile=profile, test=test)
                     db.execute("INSERT INTO sessions VALUES(?,?,?)",
                                (key, time.time() + options.initial_delay, json.dumps(state)))
                     existing = {"id": key, "request_id": request}
@@ -195,6 +222,10 @@ class Store:
         item = dict(event_id=row["id"], request_id=row["request_id"], status="queued")
         if row["state"]:
             state = json.loads(row["state"])
+            if state.get("profile"):
+                item["profile"] = state["profile"]
+            if state.get("test"):
+                item["test"] = True
             item.update(session_id=row["id"], attempts=state["attempts"],
                         max_attempts=state["max_attempts"], next_capture=row["due"])
         return item

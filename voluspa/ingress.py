@@ -12,6 +12,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
+from .sessions import Profile
+
 # Ask Core for entity IDs only. Camera attributes can contain access tokens.
 CAMERA_TEMPLATE = """{{ [
     states.camera | map(attribute='entity_id') | list,
@@ -58,6 +60,35 @@ def install(app: FastAPI, worker, ready, decode):
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
+    @app.post("/ui/profiles", status_code=201)
+    @app.put("/ui/profiles")
+    def save_profile(request: Request, profile: Profile):
+        if profile.camera not in worker.settings.get("cameras", []):
+            raise HTTPException(403, "Camera not allowed")
+        with store.db() as db:
+            if request.method == "POST":
+                if not db.execute("INSERT OR IGNORE INTO profiles VALUES(?,?)",
+                                  (profile.profile, profile.model_dump_json())).rowcount:
+                    raise HTTPException(409, "That profile ID is already in use")
+            elif not db.execute("UPDATE profiles SET config=? WHERE id=?",
+                                (profile.model_dump_json(), profile.profile)).rowcount:
+                raise HTTPException(404, "Profile no longer exists")
+        return profile
+
+    @app.delete("/ui/profiles/{key}")
+    def delete_profile(key: str):
+        with store.db() as db:
+            if not db.execute("DELETE FROM profiles WHERE id=?", (key,)).rowcount:
+                raise HTTPException(404, "Profile no longer exists")
+        return {"removed": key}
+
+    @app.post("/ui/profiles/test", status_code=202)
+    def test_profile(options: Profile):
+        ready()
+        if not worker.client:
+            raise HTTPException(503, "Core unavailable")
+        return store.start_session(options, worker.settings.get("cameras", []))
+
     @app.get("/ui/cameras")
     def cameras():
         ready()
@@ -89,6 +120,7 @@ def install(app: FastAPI, worker, ready, decode):
         with store.db() as db:
             db.execute("BEGIN")
             usage = store.usage(db)
+            profiles = [json.loads(row[0]) for row in db.execute("SELECT config FROM profiles ORDER BY id")]
             people = {r["name"]: dict(name=r["name"], tags=json.loads(r["tags"]), refs=[])
                       for r in db.execute("SELECT * FROM people ORDER BY name COLLATE NOCASE")}
             for row in db.execute("SELECT id,name FROM refs ORDER BY rowid DESC"):
@@ -117,7 +149,7 @@ def install(app: FastAPI, worker, ready, decode):
                 face["linked"] = reviewed.get(key) or matched.get(key)
                 face["dismissed"] = key in dismissed
             events.append(item)
-        return dict(events=events, usage=usage, people=list(people.values()),
+        return dict(events=events, profiles=profiles, usage=usage, people=list(people.values()),
                     display=json.loads(pref[0]) if pref else Display().model_dump(),
                     cameras=worker.settings.get("cameras", []), days=store.days,
                     storage=store.limit // 1024**2,

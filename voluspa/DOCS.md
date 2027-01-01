@@ -111,7 +111,23 @@ curl -fsS -H "$auth" "$base/v1/events/REPLACE_WITH_EVENT_ID"
 
 ## Recognition sessions
 
-Use a session for motion at a doorbell. The ring automation can continue independently. The single-photo endpoint and generated single-shot automations still work as before. Back up app data before upgrading. The first startup migrates SQLite to version 5. Restore the earlier backup if rolling back to a version 4 database reader.
+Use a session for motion at a doorbell. The ring automation can continue independently. The single-photo endpoint and generated single-shot automations still work as before. Back up app data before upgrading. The first startup migrates SQLite to version 6. Restore the earlier backup if rolling back to an older database reader.
+
+### Saved profiles
+
+Open **Settings → Recognition profiles → New profile**. Choose an allowed camera and set the initial delay, interval and attempt limit. The editor previews the first and last planned capture times. Pick a stable profile ID such as `alp600`. Use 1–48 lowercase letters, digits, hyphens or underscores, starting with a letter.
+
+Saving a profile takes no picture and does not install an automation. Use **Test session… → Start test** to check the saved settings. **Last test** opens its event, including progress and the chosen picture. Test sessions use the configured provider, so AWS charges can apply. They are stored under the usual retention policy and never publish `voluspa_result`. A live motion request during a test starts or joins a separate live session.
+
+For live motion, send this JSON to `POST /v1/sessions` with the app bearer key. Generate a fresh request ID for each movement.
+
+```json
+{"profile":"alp600","request_id":"motion-001"}
+```
+
+The profile supplies the camera and timing options. Do not mix profile and explicit camera fields. Check the returned event's `profile` and `source` before acting. If multiple profiles use one camera, the first active live session determines the profile and timing for overlapping requests. Editing a profile affects future sessions. Removing it leaves existing sessions and events intact, and new calls to the removed ID return HTTP 404. Removing a camera from the app allowlist blocks new sessions referencing it.
+
+### Explicit camera settings
 
 Send a JSON body to `POST /v1/sessions` with the same bearer key as other API requests. Use an allowlisted camera and a unique request ID for each movement event. Keep that ID stable when retrying the same request.
 
