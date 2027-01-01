@@ -54,3 +54,9 @@ done
 ```
 
 The tests cover an unknown face, enrollment, recognition of the same fixture, request replay, a camera failure and each notification rule. The input button test also checks cooldown. This tests the automation pipeline. Use separate held-out images for recognition accuracy.
+
+## Edge publishing
+
+Keep the source version in `voluspa/config.yaml` and the Dockerfile default in sync. CI appends `-dev.<run number>` to that version for both architectures and records the source commit in the OCI revision label. After main passes and both anonymous pulls succeed, CI dispatches the version and full commit to repository-edge. Merge the version-aware updater there before the first numbered app build. Review the generated listing PR before merging it to publish the update.
+
+The isolated automation tests also verify that Home Assistant serves the selected notification JPEG to authenticated clients and rejects anonymous requests. They use a temporary media volume.

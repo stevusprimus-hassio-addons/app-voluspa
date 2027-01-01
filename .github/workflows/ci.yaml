@@ -11,10 +11,19 @@ permissions:
 
 jobs:
   test:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - name: Read the app version and append the CI build number
+        id: version
+        run: |
+          version=$(sed -n 's/^version: "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' voluspa/config.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "ARG BUILD_VERSION=$version" voluspa/Dockerfile
+          echo "version=$version-dev.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
       - uses: frenck/action-app-linter@v3.0.0
         with:
           path: voluspa
@@ -40,6 +49,9 @@ jobs:
           npm run build
 
   image:
+    needs: test
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -56,8 +68,8 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          tag="ghcr.io/${{ github.repository_owner }}/voluspa/$ARCH:${GITHUB_SHA:0:7}"
-          docker build --build-arg BUILD_ARCH="$ARCH" --build-arg BUILD_VERSION="${GITHUB_SHA:0:7}" -t "$tag" voluspa
+          tag="ghcr.io/${{ github.repository_owner }}/voluspa/$ARCH:$VERSION"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --build-arg BUILD_ARCH="$ARCH" --build-arg BUILD_VERSION="$VERSION" -t "$tag" voluspa
           scripts/smoke.sh "$tag"
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             docker save "$tag" > "$RUNNER_TEMP/$ARCH.tar"
@@ -71,6 +83,8 @@ jobs:
           retention-days: 1
 
   publish:
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
     needs: [test, image]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
@@ -90,12 +104,14 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for arch in amd64 aarch64; do
             docker load -i "$arch.tar"
-            docker push "ghcr.io/${{ github.repository_owner }}/voluspa/$arch:${GITHUB_SHA:0:7}"
+            docker push "ghcr.io/${{ github.repository_owner }}/voluspa/$arch:$VERSION"
           done
           docker logout ghcr.io
 
   edge:
-    needs: publish
+    needs: [test, publish]
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
     permissions:
       contents: read
       id-token: write
@@ -107,8 +123,8 @@ jobs:
           DOCKER_CONFIG=$(mktemp -d)
           export DOCKER_CONFIG
           base="ghcr.io/${{ github.repository_owner }}/voluspa"
-          docker pull --platform linux/amd64 "$base/amd64:${GITHUB_SHA:0:7}"
-          docker pull --platform linux/arm64 "$base/aarch64:${GITHUB_SHA:0:7}"
+          docker pull --platform linux/amd64 "$base/amd64:$VERSION"
+          docker pull --platform linux/arm64 "$base/aarch64:$VERSION"
       - name: Verify the published commit is still current
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,5 +141,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.dispatch.outputs.token }}
         run: |
-          echo '{"event_type":"update","client_payload":{"app":"voluspa"}}' |
+          jq -n --arg version "$VERSION" --arg sha "$GITHUB_SHA" \
+            '{event_type:"update",client_payload:{app:"voluspa",version:$version,sha:$sha}}' |
             gh api --method POST repos/${{ github.repository_owner }}/repository-edge/dispatches --input -

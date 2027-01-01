@@ -87,6 +87,7 @@ type State = {
   people: Person[];
   display: Display;
   cameras: string[];
+  notification_images: boolean;
   days: number;
   storage: number;
   usage: {
@@ -1044,6 +1045,9 @@ function save() {
               'Minimum similarity': (100 * state.threshold).toFixed(1) + '%',
               'Event retention': state.days + ' days',
               'Event image budget': state.storage + ' MiB',
+              'Notification pictures': state.notification_images
+                ? 'On · 1 hour'
+                : 'Off',
               'Allowed cameras': state.cameras.join(', ') || 'None',
             }"
             :key="key"

@@ -21,6 +21,7 @@ async def test(root):
     root.joinpath("configuration.yaml").write_text(
         "homeassistant:\n  name: Voluspa Test\n  time_zone: UTC\n  country: US\n"
         "  latitude: 0\n  longitude: 0\n  elevation: 0\n  unit_system: metric\n"
+        "  media_dirs:\n    local: /media\nhttp:\nmedia_source:\n"
         "persistent_notification:\n" + config
     )
     frame = Path("/fixture.png").read_bytes()
@@ -92,6 +93,16 @@ async def test(root):
             assert result["status"] == "completed" and result["source"] == "camera.front"
             assert len(result["faces"]) == 1 and result["faces"][0]["name"] is None
             assert result["faces"][0]["tags"] == [] and result["faces"][0]["greeting_name"] is None
+            url = "http://127.0.0.1:8123" + result["notification_image"]
+            user = await hass.auth.async_create_user("Media Tester", group_ids=["system-admin"])
+            refresh = await hass.auth.async_create_refresh_token(user, client_id="https://test.invalid/")
+            access = hass.auth.async_create_access_token(refresh)
+            async with ClientSession() as media:
+                async with media.get(url) as response:
+                    assert response.status in (401, 403), response.status
+                async with media.get(url, headers={"Authorization": "Bearer " + access}) as response:
+                    assert response.status == 200 and (await response.read()).startswith(b"\xff\xd8")
+            print("PASS: media requires authentication and serves JPEG", flush=True)
             event_id = result["event_id"]
             async with client.get(BASE + "/v1/events/" + event_id) as response:
                 assert await response.json() == result
@@ -153,6 +164,7 @@ async def test(root):
             }) as response:
                 assert response.status == 202
             result = await asyncio.wait_for(results.get(), 10)
+            assert "notification_image" not in result
             assert result["status"] == "failed" and result["error"] == "camera_unavailable"
             await hass.async_block_till_done()
             assert ("voluspa_" + result["event_id"] in notices) == (notify == "errors")

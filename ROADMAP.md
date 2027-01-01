@@ -91,7 +91,7 @@ Run a packaging and updater dry run during step 2. Publish after the preceding t
 ```
 
 1. Lint the manifest, Dockerfile and scripts. Run API, UI, migration and recognition tests. Verify shared tooling discovers the app without build.yaml. Adapt the app workflow if required.
-2. Gate publication on successful main CI. Build and smoke-test each advertised architecture, publish public GHCR images tagged with the same short commit as the edge version, and verify anonymous pulls.
+2. Gate publication on successful main CI. Build and smoke-test each advertised architecture, publish public GHCR images tagged with the Edge version (`X.Y.Z-dev.N`) and labeled with the full source commit, and verify anonymous pulls.
 3. Check DISPATCH_TOKEN and UPDATER_TOKEN permissions. Send one repository_dispatch of type `update` with `client_payload.app` set to `voluspa`. Test in isolation and inspect the generated diff for unintended changes to existing apps. Let the updater produce the listing.
 4. Refresh the Edge store on a test HA OS instance. Install, open Ingress, execute the doorbell scenario, upgrade with existing references, then restore a pre-upgrade backup. Record tested versions and rollback instructions.
 
