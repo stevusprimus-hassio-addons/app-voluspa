@@ -91,6 +91,7 @@ async def test(root):
             result = await asyncio.wait_for(results.get(), 10)
             assert result["status"] == "completed" and result["source"] == "camera.front"
             assert len(result["faces"]) == 1 and result["faces"][0]["name"] is None
+            assert result["faces"][0]["tags"] == [] and result["faces"][0]["greeting_name"] is None
             event_id = result["event_id"]
             async with client.get(BASE + "/v1/events/" + event_id) as response:
                 assert await response.json() == result
@@ -144,6 +145,8 @@ async def test(root):
             result = await asyncio.wait_for(results.get(), 10)
             assert result["session_id"] == session and result["outcome"] == "recognized"
             assert result["attempts"] == 1 and result["faces"][0]["name"] == "Demo"
+            assert result["faces"][0]["tags"] == ["Greet", "DoorOpen"]
+            assert result["faces"][0]["greeting_name"] == "Alex"
             camera_online = False
             async with client.post(BASE + "/v1/recognize", params={
                 "camera": "camera.front", "request_id": "offline-test"

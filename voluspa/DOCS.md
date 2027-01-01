@@ -66,13 +66,14 @@ automation:
             {{ trigger.event.data.faces | count }} faces detected.
 ```
 
-The example creates notifications outside Voluspa's retention policy. Home Assistant may also record event payloads including names.
+The example creates notifications outside Voluspa's retention policy. Home Assistant may also record event payloads including names, greeting names and tags.
 
 ## Open Web UI
 
 Open Voluspa from Settings → Apps and select **Open Web UI**. Enable **Show in sidebar** for quick access. The panel accepts requests from Supervisor via Ingress. Keep the automation key separate.
 
 - **People** supports multiple JPEG and PNG references per person. Select several files at once or add more in stages. Remove unwanted previews before saving. Use one clear face per picture. Successful uploads are kept if another file fails.
+- **Greeting name** optionally sets the name to speak, for example `Alex` for `Alex Example`. Leave it blank to use the full name. You can set it in People or when creating a person in Review. Adding another photo to an existing person preserves the greeting name and tags.
 - **Tags** suggests existing labels as you type. Select a suggestion or use the arrow keys and Enter. Enter or comma adds a new chip. Remove chips with × or use Backspace on an empty field. Up to 30 tags are supported per person.
 - **Analyze photos** submits one event per uploaded file. A configured camera can also supply one snapshot. **Events** supports name, tag, camera, date, event ID and request ID filtering. Open an event to see the original with optional boxes.
 - **Retrying delivery** finds results that Home Assistant has yet to acknowledge. Expand the Home Assistant section in event details to check attempts or choose **Retry delivery now** during backoff. This sends the stored result again with the same event ID. It takes no new photo. Deduplicate automations by event ID in case the original acknowledgement was lost. Delivery confirms receipt only.
@@ -109,9 +110,24 @@ curl -fsS -H "$auth" "$base/v1/events/REPLACE_WITH_EVENT_ID"
 - With Core connected, completed and failed results are posted as voluspa_result. Delivery retries with backoff while retained. Deduplicate by event_id. Camera capture occurs when the worker processes the job.
 - SQLite stores original images and metadata unencrypted in /data/voluspa.db. Protect this directory and backups. Completed and failed events expire after retention_days (default 7) or sooner when storage_mb (default 512 MiB) requires oldest-first eviction. The budget counts event image bytes only. References, database overhead and backups are separate. Pending jobs survive restart. Cleanup runs on submission and every five minutes.
 
+### Person details in results
+
+Single captures and sessions include the accepted person's tags and greeting name on each face in the API result and the Home Assistant `voluspa_result` event. For example, these are the identity fields for two faces in one photo.
+
+```json
+[
+  {"name":"Alex Example","greeting_name":"Alex","tags":["Family","Greet","DoorOpen"]},
+  {"name":null,"greeting_name":null,"tags":[]}
+]
+```
+
+Only an accepted identity receives person details. A rejected candidate remains unknown even if it has the highest score. Use the tags and greeting from the same face when processing group photos. Tag spelling and case are preserved. `Greet` and `DoorOpen` are suggestions. Adding either tag does not play audio or operate a gate.
+
+Event details preserve the values at recognition time. Profile edits and manual review do not rewrite stored results or delivery retries. Older results may lack these fields. Treat missing tags as an empty list. Home Assistant and authorized API clients receive all tags on a match, so avoid sensitive notes in tags. Voluspa keeps this metadata out of Rekognition requests.
+
 ## Recognition sessions
 
-Use a session for motion at a doorbell. The ring automation can continue independently. The single-photo endpoint and generated single-shot automations still work as before. Back up app data before upgrading. The first startup migrates SQLite to version 6. Restore the earlier backup if rolling back to an older database reader.
+Use a session for motion at a doorbell. The ring automation can continue independently. The single-photo endpoint and generated single-shot automations still work as before. Back up app data before upgrading. The first startup migrates SQLite to version 7. Restore the earlier backup if rolling back to an older database reader.
 
 ### Saved profiles
 

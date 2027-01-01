@@ -45,6 +45,7 @@ class Sessions(unittest.TestCase):
                 DROP TABLE sessions;
                 DROP TABLE session_requests;
                 DROP INDEX pending_events;
+                ALTER TABLE people DROP COLUMN greeting_name;
                 PRAGMA user_version=4;
             """)
         self.worker.store = upgraded = Store(self.path, 7, 32)

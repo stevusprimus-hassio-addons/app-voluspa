@@ -56,7 +56,7 @@ class RekognitionTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv("VOLUSPA_TEST_IMAGE"), "Set VOLUSPA_TEST_IMAGE")
     def test_index_group_search_restart_and_delete(self):
         photo = Path(os.environ["VOLUSPA_TEST_IMAGE"]).read_bytes()
-        ref = self.worker.enroll("Private Name", photo, ["Private Tag"])["reference_id"]
+        ref = self.worker.enroll("Private Name", photo, ["Private Tag"], greeting_name="Private Alex")["reference_id"]
         self.assertRegex(ref, "^[a-f0-9]{32}$")
         arn = "arn:aws:rekognition:eu-central-1:123456789012:collection/test"
         face = {"FaceId": "12345678-1234-1234-1234-123456789012", "ExternalImageId": ref}
@@ -86,9 +86,19 @@ class RekognitionTests(unittest.TestCase):
             for call in search.call_args_list:
                 self.assertLess(decode(call.kwargs["Image"]["Bytes"]).size, group.size / 2)
             self.assertEqual(faces[0]["name"], "Private Name")
+            for match in faces:
+                self.assertEqual(match["greeting_name"], "Private Alex")
+                self.assertEqual(match["tags"], ["Private Tag"])
             self.assertEqual(reports[0]["scores"][0]["similarity"], .9987)
             self.worker.analyze(group, local_only=True)
             self.assertEqual(search.call_count, 2)
+        self.stub.add_response("search_faces_by_image",
+                               {"FaceMatches": [{"Face": face, "Similarity": 70.0}]})
+        faces, reports = self.worker.analyze(decode(photo))
+        self.assertEqual(reports[0]["reason"], "threshold")
+        self.assertIsNone(faces[0]["name"])
+        self.assertIsNone(faces[0]["greeting_name"])
+        self.assertEqual(faces[0]["tags"], [])
         self.stub.add_client_error("search_faces_by_image", service_error_code="AccessDeniedException")
         key = self.store.submit("fail", "upload", photo)
         self.worker.process(self.store.next_job())

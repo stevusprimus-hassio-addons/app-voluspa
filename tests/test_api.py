@@ -181,6 +181,32 @@ class API(unittest.TestCase):
             self.assertEqual(result["faces"][0]["name"], "Test")
             self.assertEqual(result["faces"][0]["confidence"], 100)
 
+    @unittest.skipUnless(os.getenv("VOLUSPA_TEST_IMAGE"), "Set VOLUSPA_TEST_IMAGE")
+    def test_metadata_snapshot_survives_edits_and_retry(self):
+        image = Path(os.environ["VOLUSPA_TEST_IMAGE"]).read_bytes()
+        with TestClient(create_app(self.root, httpx.MockTransport(self.core)),
+                        client=("172.30.32.2", 1234), headers={"X-Voluspa": "1"}) as c:
+            until(lambda: c.get("/ready").is_success)
+            self.assertEqual(c.post("/v1/references?name=Alex%20Example", content=image).status_code, 201)
+            url = "/ui/person?name=Alex%20Example"
+            data = dict(name="Alex Example", tags=["Greet", "DoorOpen"], greeting_name="Alex")
+            for invalid in ["x"*81, "two\nlines"]:
+                self.assertEqual(c.put(url, json=dict(data, greeting_name=invalid)).status_code, 422)
+            self.assertEqual(c.put(url, json=data).status_code, 200)
+            job = c.post("/v1/recognize?request_id=first", content=image).json()
+            until(lambda: self.events)
+            face = self.events[0]["faces"][0]
+            self.assertEqual(face["tags"], data["tags"])
+            self.assertEqual(face["greeting_name"], "Alex")
+            self.assertEqual(c.put(url, json=dict(data, tags=[], greeting_name=" ")).status_code, 200)
+            until(lambda: len(self.events) >= 2)
+            self.assertEqual(self.events[0], self.events[1])
+            self.assertEqual(self.events[0], c.get("/v1/events/" + job["event_id"]).json())
+            c.post("/v1/recognize?request_id=second", content=image)
+            until(lambda: len(self.events) >= 3)
+            self.assertEqual(self.events[2]["faces"][0]["greeting_name"], data["name"])
+            self.assertEqual(self.events[2]["faces"][0]["tags"], [])
+
     def test_retention(self):
         store = Store(self.root / "test.db", 7, 1)
         key = store.submit("first", "upload", self.blank)
@@ -216,17 +242,26 @@ class API(unittest.TestCase):
             key = c.post("/v1/recognize?request_id=review", content=image).json()["event_id"]
             until(lambda: self.events)
             url = f"/ui/assign/{key}/0"
-            data = {"name": "Sample", "tags": ["test"]}
+            self.assertEqual(self.events[0]["faces"][0]["tags"], [])
+            self.assertIsNone(self.events[0]["faces"][0]["greeting_name"])
+            other = c.post("/v1/recognize?request_id=other", content=image).json()["event_id"]
+            until(lambda: c.get("/v1/events/" + other).json()["status"] == "completed")
+            data = {"name": "Sample", "tags": ["test"], "greeting_name": " Sam "}
             response = c.post(url, json=data)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(c.post(url, json=data).status_code, 409)
+            self.assertEqual(c.get("/ui/state").json()["people"][0]["greeting_name"], "Sam")
+            self.assertIsNone(c.get("/v1/events/" + key).json()["faces"][0]["greeting_name"])
             c.delete("/ui/event/" + key)
-            c.post("/v1/references?name=Sample", content=image)
-            self.assertEqual(c.put("/ui/person?name=Sample", json=dict(data,name="New")).status_code, 200)
+            stale = dict(data, tags=["DoorOpen"], greeting_name="Different")
+            self.assertEqual(c.post(f"/ui/assign/{other}/0", json=stale).status_code, 200)
+            c.delete("/ui/event/" + other)
+            self.assertEqual(c.put("/ui/person?name=Sample", json={"name": "New"}).status_code, 200)
             state = c.get("/ui/state").json()
             self.assertFalse(state["events"])
             profile = state["people"][0]
             self.assertEqual(profile["tags"], ["test"])
+            self.assertEqual(profile["greeting_name"], "Sam")
             self.assertEqual(profile["name"], "New")
             self.assertEqual(len(profile["refs"]), 2)
             for ref in profile["refs"]:

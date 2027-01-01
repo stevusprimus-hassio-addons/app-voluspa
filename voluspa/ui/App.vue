@@ -4,7 +4,7 @@ import RecognitionProfiles, { type Profile } from "./RecognitionProfiles.vue";
 import CameraSetup from "./CameraSetup.vue";
 import eyeIcon from "./voluspa.svg";
 import { bytes, scoreColor, labelStyle } from "./review";
-import Tags from "./Tags.vue";
+import PersonFields from "./PersonFields.vue";
 import Photos from "./Photos.vue";
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import {
@@ -32,6 +32,8 @@ import {
   RefreshCw,
 } from "@lucide/vue";
 type Face = {
+  greeting_name?: string | null;
+  tags?: string[];
   name: string | null;
   assigned?: string;
   linked?: string;
@@ -66,7 +68,12 @@ type Shot = {
   duration_ms: number;
   image?: { width: number; height: number };
 };
-type Person = { name: string; tags: string[]; refs: string[] };
+type Person = {
+  name: string;
+  greeting_name: string | null;
+  tags: string[];
+  refs: string[];
+};
 type Display = {
   low: number;
   high: number;
@@ -131,6 +138,7 @@ const dialog = ref<HTMLDialogElement>(),
   index = ref(0),
   overlay = ref(true);
 const name = ref(""),
+  greeting = ref(""),
   original = ref(""),
   tags = ref<string[]>([]),
   files = ref<File[]>([]),
@@ -255,7 +263,10 @@ const unknown = computed(() =>
   events.value.reduce((n, e) => n + e.faces.filter(pending).length, 0),
 );
 const people = computed(
-  () => state.value?.people.filter((p) => matches([p.name, ...p.tags])) || [],
+  () =>
+    state.value?.people.filter((p) =>
+      matches([p.name, p.greeting_name || "", ...p.tags]),
+    ) || [],
 );
 const matches = (list: string[]) =>
   list.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
@@ -427,12 +438,13 @@ function close() {
 }
 function edit(p?: Person) {
   name.value = original.value = p?.name || "";
+  greeting.value = p?.greeting_name || "";
   tags.value = [...(p?.tags || [])];
   open("person");
 }
 function select(i: number) {
   index.value = i;
-  name.value = existing.value = "";
+  name.value = greeting.value = existing.value = "";
   tags.value = [];
 }
 function openTest(id: string) {
@@ -522,6 +534,7 @@ function savePerson() {
     const update = () =>
       api("ui/person?name=" + encodeURIComponent(original.value), "PUT", {
         name: target,
+        greeting_name: greeting.value || null,
         tags: tagList(),
       });
     if (original.value) {
@@ -558,7 +571,7 @@ function assign() {
       throw Error("Select this person from the list.");
     await api("ui/assign/" + shot.value!.event_id + "/" + index.value, "POST", {
       name: p?.name || name.value.trim(),
-      tags: p?.tags || tagList(),
+      ...(!p ? { tags: tagList(), greeting_name: greeting.value || null } : {}),
     });
     close();
     notice.value = "Face saved as a reference.";
@@ -896,6 +909,9 @@ function save() {
             <img :src="portrait(p.refs[0])" alt="" />
             <div>
               <h2>{{ p.name }}</h2>
+              <small v-if="p.greeting_name"
+                >Greeting · {{ p.greeting_name }}</small
+              >
               <p>
                 {{ p.refs.length }} reference photo{{
                   p.refs.length === 1 ? "" : "s"
@@ -1198,8 +1214,12 @@ function save() {
       </button>
     </form>
     <form v-if="modal === 'person'" @submit.prevent="savePerson">
-      <label>Name<input v-model.trim="name" maxlength="80" required /></label
-      ><Tags v-model="tags" :options="options" />
+      <PersonFields
+        v-model:name="name"
+        v-model:greeting="greeting"
+        v-model:tags="tags"
+        :options="options"
+      />
       <div class="refs">
         <div v-for="id in person?.refs" :key="id">
           <img :src="portrait(id)" alt="Reference" /><small
@@ -1355,6 +1375,10 @@ function save() {
         Face detection {{ face.detection_confidence }}% · Identity similarity
         {{ face.confidence === null ? "N/A" : face.confidence + "%" }}
       </p>
+      <p v-if="face?.name && face.tags">
+        At capture · Greeting name {{ face.greeting_name }} ·
+        {{ face.tags.length ? "Tags " + face.tags.join(", ") : "No tags" }}
+      </p>
       <button
         v-if="face && !face.name && !face.assigned"
         :disabled="busy"
@@ -1377,11 +1401,13 @@ function save() {
             </option>
           </select></label
         >
-        <template v-if="!existing"
-          ><label
-            >Name<input required maxlength="80" v-model.trim="name" /></label
-          ><Tags v-model="tags" :options="options"
-        /></template>
+        <PersonFields
+          v-if="!existing"
+          v-model:name="name"
+          v-model:greeting="greeting"
+          v-model:tags="tags"
+          :options="options"
+        />
         <button class="primary" :disabled="busy || (!existing && !name)">
           <UserRound />Save reference
         </button>

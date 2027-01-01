@@ -10,7 +10,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .sessions import Profile
 
@@ -40,6 +40,15 @@ class Display(BaseModel):
 class Person(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     tags: list[str] = Field(default_factory=list, max_length=30)
+    greeting_name: str | None = Field(default=None, max_length=80)
+
+    @field_validator("greeting_name")
+    @classmethod
+    def clean_greeting(cls, value):
+        value = value.strip() if value else None
+        if value and not value.isprintable():
+            raise ValueError("Use a single line for the greeting name")
+        return value or None
 
 
 def install(app: FastAPI, worker, ready, decode):
@@ -121,7 +130,7 @@ def install(app: FastAPI, worker, ready, decode):
             db.execute("BEGIN")
             usage = store.usage(db)
             profiles = [json.loads(row[0]) for row in db.execute("SELECT config FROM profiles ORDER BY id")]
-            people = {r["name"]: dict(name=r["name"], tags=json.loads(r["tags"]), refs=[])
+            people = {r["name"]: dict(name=r["name"], greeting_name=r["greeting_name"], tags=json.loads(r["tags"]), refs=[])
                       for r in db.execute("SELECT * FROM people ORDER BY name COLLATE NOCASE")}
             for row in db.execute("SELECT id,name FROM refs ORDER BY rowid DESC"):
                 people[row["name"]]["refs"].append(row["id"])
@@ -254,7 +263,7 @@ def install(app: FastAPI, worker, ready, decode):
         x, y, w, h = (box[k] for k in ("x", "y", "width", "height"))
         crop = frame[max(0, y-h//3):y+h+h//3, max(0, x-w//3):x+w+w//3]
         return worker.enroll(person.name, cv2.imencode(".png", crop)[1].tobytes(),
-                             person.tags, (key, index))
+                             person.tags, (key, index), greeting_name=person.greeting_name)
 
     @app.put("/ui/person")
     def update(name: str, person: Person):
@@ -265,7 +274,11 @@ def install(app: FastAPI, worker, ready, decode):
                 raise HTTPException(404, "Person unavailable")
             if not new or (name != new and new in worker.engine.gallery):
                 raise HTTPException(409, "Choose a unique name")
-            db.execute("UPDATE people SET name=?,tags=? WHERE name=?", (new, json.dumps(person.tags), name))
+            db.execute("UPDATE people SET name=? WHERE name=?", (new, name))
+            if "tags" in person.model_fields_set:
+                db.execute("UPDATE people SET tags=? WHERE name=?", (json.dumps(person.tags), new))
+            if "greeting_name" in person.model_fields_set:
+                db.execute("UPDATE people SET greeting_name=? WHERE name=?", (person.greeting_name, new))
             db.execute("UPDATE refs SET name=? WHERE name=?", (new, name))
             db.execute("UPDATE reviews SET name=? WHERE name=?", (new, name))
             db.commit()

@@ -112,7 +112,7 @@ class Worker:
                 self.next_sync = (float("inf") if isinstance(exc, CloudError)
                                   else time.monotonic() + 300)
 
-    def enroll(self, name, data, tags=None, review=None):
+    def enroll(self, name, data, tags=None, review=None, greeting_name=None):
         if not name.strip() or len(name) > 80:
             raise HTTPException(422, "Invalid name")
         key = uuid.uuid4().hex
@@ -121,9 +121,9 @@ class Worker:
             if len(faces) != 1:
                 raise HTTPException(422, "Exactly one face required")
             with self.store.db() as db:
-                db.execute("INSERT OR IGNORE INTO people(name) VALUES(?)", (name.strip(),))
-                if tags is not None:
-                    db.execute("UPDATE people SET tags=? WHERE name=?", (json.dumps(tags), name.strip()))
+                # Adding a photo must never change an existing person's automation tags.
+                db.execute("INSERT OR IGNORE INTO people(name,tags,greeting_name) VALUES(?,?,?)",
+                           (name.strip(), json.dumps(tags or []), greeting_name))
                 if review:
                     db.execute("DELETE FROM dismissed WHERE event=? AND face=?", review)
                     if not db.execute("SELECT 1 FROM events WHERE id=?", (review[0],)).fetchone():
@@ -159,6 +159,7 @@ class Worker:
         with self.lock:
             ids = defaultdict(list)
             with self.store.db() as db:
+                people = {p["name"]: p for p in db.execute("SELECT name,greeting_name,tags FROM people")}
                 for row in db.execute("SELECT id,name FROM refs ORDER BY rowid"):
                     ids[row["name"]].append(row["id"])
             refs = {ref: (name, i) for name, keys in ids.items() for i, ref in enumerate(keys)}
@@ -178,7 +179,11 @@ class Worker:
                 score = match["similarity"]
                 confidence = None if score is None else (
                     round(100 * score, 2) if cloud else round(100 * max(0, score)))
+                # Only the accepted identity may supply metadata, never the closest candidate.
+                person = people.get(match["name"])
                 faces.append(dict(box=box, confidence=confidence,
+                                  tags=json.loads(person["tags"]) if person else [],
+                                  greeting_name=(person["greeting_name"] or person["name"]) if person else None,
                                   detection_confidence=round(float(row[-1]) * 100, 2), **match))
                 reports.append(dict(box=box, provider="aws" if cloud else "local", reason=reason, threshold=threshold, margin=margin,
                                     scores=[dict(ref=ids[person][index], name=person,
