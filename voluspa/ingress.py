@@ -2,6 +2,7 @@
 import json
 import re
 import socket
+import time
 from pathlib import Path
 
 import cv2
@@ -14,7 +15,8 @@ from pydantic import BaseModel, Field, model_validator
 # Ask Core for entity IDs only. Camera attributes can contain access tokens.
 CAMERA_TEMPLATE = """{{ [
     states.camera | map(attribute='entity_id') | list,
-    states.binary_sensor | map(attribute='entity_id') | list,
+    (states.binary_sensor | list + states.event | list + states.input_button | list)
+        | map(attribute='entity_id') | list,
     states.camera | selectattr('state','eq','unavailable') | map(attribute='entity_id') | list
 ] | to_json }}"""
 
@@ -64,7 +66,8 @@ def install(app: FastAPI, worker, ready, decode):
         try:
             response = worker.client.post("template", json={"template": CAMERA_TEMPLATE})
             cameras, triggers, unavailable = response.raise_for_status().json()
-            for ids, domain in ((cameras, "camera"), (triggers, "binary_sensor"), (unavailable, "camera")):
+            for ids, domain in ((cameras, "camera"), (triggers, "(binary_sensor|event|input_button)"),
+                                (unavailable, "camera")):
                 if not isinstance(ids, list) or not all(
                     isinstance(item, str) and re.fullmatch(domain + r"\.[a-z0-9_]+", item) for item in ids
                 ):
@@ -91,7 +94,7 @@ def install(app: FastAPI, worker, ready, decode):
             for row in db.execute("SELECT id,name FROM refs ORDER BY rowid DESC"):
                 people[row["name"]]["refs"].append(row["id"])
             pref = db.execute("SELECT value FROM preferences WHERE id=1").fetchone()
-            rows = db.execute("""SELECT id,source,created,result FROM events
+            rows = db.execute("""SELECT id,request_id,source,created,result,notify,attempts FROM events
                                  ORDER BY created DESC""").fetchall()
             dismissed = set(map(tuple, db.execute("SELECT event,face FROM dismissed")))
             matched = {(r[0], r[1]): r[2] for r in db.execute("SELECT * FROM matches")}
@@ -100,7 +103,14 @@ def install(app: FastAPI, worker, ready, decode):
         for row in rows:
             item = json.loads(row["result"]) if row["result"] else dict(
                 event_id=row["id"], source=row["source"], created=row["created"],
-                status="queued", faces=[])
+                request_id=row["request_id"], status="queued", faces=[])
+            if row["notify"] is not None:
+                delivery = "retrying" if row["attempts"] else "pending"
+            elif row["attempts"]:
+                delivery = "delivered"
+            else:
+                delivery = "processing" if not row["result"] else "local"
+            item["delivery"] = dict(status=delivery, attempts=row["attempts"], next_try=row["notify"])
             for i, face in enumerate(item["faces"]):
                 key = (row["id"], i)
                 face["assigned"] = reviewed.get(key)
@@ -121,6 +131,21 @@ def install(app: FastAPI, worker, ready, decode):
     def rebuild(collection: str, refs: list[str]):
         ready()
         worker.request_rebuild(collection, refs)
+        return {"status": "queued"}
+
+    @app.post("/ui/event/{key}/retry", status_code=202)
+    def retry_delivery(key: str):
+        ready()
+        if not worker.client:
+            raise HTTPException(503, "Home Assistant is disconnected")
+        # Only advance an existing backoff. The single worker owns all sends.
+        now = time.time()
+        with store.db() as db:
+            changed = db.execute(
+                "UPDATE events SET notify=? WHERE id=? AND attempts>0 AND notify>? AND result IS NOT NULL",
+                (now, key, now))
+            if not changed.rowcount:
+                raise HTTPException(409, "This event is no longer waiting for a retry")
         return {"status": "queued"}
 
     @app.put("/ui/display")

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { automationYaml, type NotificationMode } from "./automation";
 import { Camera, Copy, RefreshCw } from "@lucide/vue";
 
 type Sources = {
@@ -12,6 +13,9 @@ const props = defineProps<{
   allowed: string[];
   load: () => Promise<Sources>;
 }>();
+const emit = defineEmits<{ test: [camera: string] }>();
+const cooldown = ref(0),
+  notify = ref<NotificationMode>("none");
 const sources = ref<Sources>(),
   loading = ref(false),
   error = ref("");
@@ -56,26 +60,13 @@ const yaml = computed(() => {
     !trigger.value
   )
     return "";
-  const command = "voluspa_" + camera.value.slice(7);
-  return `rest_command:
-  ${command}:
-    url: "http://${sources.value.host}:8787/v1/recognize?camera=${camera.value}&request_id={{ request_id }}"
-    method: POST
-    headers:
-      Authorization: !secret voluspa_authorization
-
-automation:
-  - alias: "Voluspa · ${trigger.value} → ${camera.value}"
-    triggers:
-      - trigger: state
-        entity_id: ${trigger.value}
-        from: "off"
-        to: "on"
-    actions:
-      - action: rest_command.${command}
-        data:
-          request_id: "{{ ('${camera.value}:' ~ trigger.entity_id ~ ':' ~ trigger.to_state.last_changed.isoformat()) | sha256 }}"
-    mode: queued`;
+  return automationYaml(
+    sources.value.host,
+    camera.value,
+    trigger.value,
+    cooldown.value,
+    notify.value,
+  );
 });
 watch(yaml, () => (feedback.value = ""));
 async function copy() {
@@ -131,17 +122,60 @@ async function copy() {
             Home Assistant reports this camera is unavailable. Reconnect it
             before testing.
           </p>
+          <button v-if="!offline" @click="emit('test', camera)">
+            <Camera />Test snapshot…
+          </button>
           <p v-if="!sources.triggers.length">
-            No binary sensors found. You can still test this camera using
-            Analyze photos.
+            No triggers found. Create an input button helper in Home Assistant
+            to test a press.
           </p>
           <label v-else
             >Trigger
             <select v-model="trigger">
-              <option value="">Select a binary sensor</option>
+              <option value="">Select a sensor, event or input button</option>
               <option v-for="id in sources.triggers" :key="id">{{ id }}</option>
             </select>
           </label>
+          <template v-if="trigger">
+            <small v-if="trigger.startsWith('event.')"
+              >Any new event from this entity triggers a snapshot. Use a
+              dedicated doorbell entity if your device also reports
+              motion.</small
+            >
+            <div class="automation-options">
+              <label
+                >Cooldown (seconds)
+                <input
+                  type="number"
+                  min="0"
+                  max="3600"
+                  step="1"
+                  v-model.number="cooldown"
+                />
+              </label>
+              <label
+                >Home Assistant notification
+                <select v-model="notify">
+                  <option value="none">Off</option>
+                  <option value="unknown">Unknown faces</option>
+                  <option value="faces">Any face</option>
+                  <option value="errors">Recognition failures</option>
+                </select>
+              </label>
+            </div>
+            <small v-if="!yaml" role="alert"
+              >Use a whole number between 0 and 3600.</small
+            >
+            <small v-else-if="cooldown"
+              >Further triggers are ignored for {{ cooldown }} s after
+              submitting a snapshot.</small
+            >
+            <p v-if="notify !== 'none'">
+              Persistent notifications cover all results from this camera,
+              including tests. They stay in Home Assistant until dismissed. Add
+              only one notification automation per camera.
+            </p>
+          </template>
           <template v-if="yaml">
             <p>
               Set <code>voluspa_authorization</code> in
@@ -157,7 +191,11 @@ async function copy() {
             <p>
               Validate the configuration and restart Home Assistant. Listen for
               <code>voluspa_result</code> in Developer Tools → Events, then
-              trigger the sensor from off to on.
+              {{
+                trigger.startsWith("binary_sensor.")
+                  ? "switch the sensor from off to on"
+                  : "trigger a new event or press the input button"
+              }}.
             </p>
           </template>
         </template>
@@ -177,6 +215,17 @@ async function copy() {
   margin-top: 16px;
   font-weight: 550;
 }
+.automation-options {
+  display: grid;
+  gap: 0 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  margin-bottom: 12px;
+}
+.setup label {
+  min-width: 0;
+  margin-right: 0;
+}
+input,
 select {
   width: 100%;
   font-weight: 400;

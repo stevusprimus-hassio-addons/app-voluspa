@@ -82,7 +82,8 @@ class API(unittest.TestCase):
             self.assertIn("states.camera", json.loads(request.content)["template"])
             if len(requests) == 1:
                 return httpx.Response(200, json=[["camera.yard", "camera.door"],
-                                                 ["binary_sensor.bell"], ["camera.yard"]])
+                                                 ["event.ring", "input_button.demo", "binary_sensor.bell"],
+                                                 ["camera.yard"]])
             if len(requests) == 2:
                 return httpx.Response(200, json=[["camera.door\nsecret"], [], []])
             return httpx.Response(503, text="private core error")
@@ -93,7 +94,8 @@ class API(unittest.TestCase):
             until(lambda: c.get("/ready").is_success)
             self.assertEqual(c.get("/ui/cameras").json(), {
                 "host": "local-voluspa", "cameras": ["camera.door", "camera.yard"],
-                "triggers": ["binary_sensor.bell"], "unavailable": ["camera.yard"]})
+                "triggers": ["binary_sensor.bell", "event.ring", "input_button.demo"],
+                "unavailable": ["camera.yard"]})
             self.assertEqual(c.post("/v1/recognize?request_id=a&camera=camera.yard",
                                     headers={"X-Voluspa": "1"}).status_code, 403)
             for _ in range(2):
@@ -102,6 +104,62 @@ class API(unittest.TestCase):
                 self.assertNotIn("secret", result.text)
                 self.assertNotIn("private core error", result.text)
             self.assertEqual(len(requests), 3)
+
+    def test_camera_storage_eviction_cancels_pending_delivery(self):
+        options = self.root / "options.json"
+        settings = json.loads(options.read_text())
+        settings["storage_mb"] = 1
+        options.write_text(json.dumps(settings))
+        store = Store(self.root / "voluspa.db", 7, 1)
+        old = store.submit("old", "upload", self.blank)
+        with store.db() as db:
+            db.execute("UPDATE events SET image=zeroblob(?),result=?,notify=0 WHERE id=?",
+                       (store.limit, json.dumps({"event_id": old}), old))
+        new = store.submit("new", "camera.door", None)
+        with self.client() as c:
+            until(lambda: self.events)
+            self.assertEqual(self.events[0]["event_id"], new)
+            self.assertEqual(c.get("/v1/events/" + old).status_code, 404)
+
+    def test_delivery_recovers_after_restart(self):
+        def ingress():
+            return TestClient(create_app(self.root, httpx.MockTransport(self.core)),
+                              client=("172.30.32.2", 1234), headers={"X-Voluspa": "1"})
+
+        with ingress() as c:
+            until(lambda: c.get("/ready").is_success)
+            job = c.post("/v1/recognize?request_id=bell&camera=camera.door").json()
+            until(lambda: c.get("/ui/state").json()["events"][0]["delivery"]["status"] == "retrying")
+            info = c.get("/ui/state").json()["events"][0]
+            self.assertEqual(info["request_id"], "bell")
+            self.assertEqual(info["delivery"]["attempts"], 1)
+            self.assertIsNotNone(info["delivery"]["next_try"])
+        with ingress() as c:
+            until(lambda: c.get("/ready").is_success)
+            until(lambda: c.get("/ui/state").json()["events"][0]["delivery"]["status"] == "delivered")
+            info = c.get("/ui/state").json()["events"][0]
+            self.assertEqual(info["delivery"], {"status": "delivered", "attempts": 2, "next_try": None})
+            self.assertEqual(self.calls, ["/core/api/camera_proxy/camera.door"])
+            self.assertEqual(len(self.events), 2)
+            self.assertEqual(self.events[0], self.events[1])
+            self.assertEqual(self.events[1], c.get("/v1/events/" + job["event_id"]).json())
+            self.assertNotIn("delivery", self.events[0])
+
+    def test_expedite_delivery_only_while_waiting(self):
+        with TestClient(create_app(self.root, httpx.MockTransport(self.core)),
+                        client=("172.30.32.2", 1234), headers={"X-Voluspa": "1"}) as c:
+            until(lambda: c.get("/ready").is_success)
+            job = c.post("/v1/recognize?request_id=retry&camera=camera.door").json()
+            url = "/ui/event/" + job["event_id"] + "/retry"
+            until(lambda: c.get("/ui/state").json()["events"][0]["delivery"]["status"] == "retrying")
+            self.assertEqual(c.post(url, headers={"X-Voluspa": "0"}).status_code, 403)
+            self.assertEqual(c.post(url).status_code, 202)
+            self.assertEqual(c.post(url).status_code, 409)
+            until(lambda: c.get("/ui/state").json()["events"][0]["delivery"]["status"] == "delivered")
+            self.assertEqual(c.post(url).status_code, 409)
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(len(self.events), 2)
+            self.assertEqual(self.events[0], self.events[1])
 
     def test_invalid(self):
         with self.client() as c:

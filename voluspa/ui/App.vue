@@ -42,6 +42,12 @@ type Face = {
 type Shot = {
   provider?: string;
   event_id: string;
+  request_id: string;
+  delivery?: {
+    status: "processing" | "pending" | "retrying" | "delivered" | "local";
+    attempts: number;
+    next_try: number | null;
+  };
   created: number;
   status: string;
   source: string;
@@ -158,6 +164,8 @@ function resultMatches(e: Shot) {
       return e.status === "completed" && !e.faces.length;
     case "failed":
       return e.status === "failed";
+    case "retrying":
+      return e.delivery?.status === "retrying";
     default:
       return true;
   }
@@ -270,6 +278,8 @@ const filtered = computed(() =>
         new Date(e.created * 1000).toLocaleDateString("sv-SE") ===
           date.value) &&
       matches([
+        e.event_id,
+        e.request_id,
         source(e),
         e.source,
         ...e.faces.flatMap((f) => {
@@ -440,8 +450,14 @@ async function run(fn: () => Promise<void>) {
     busy.value = false;
   }
 }
+function retryDelivery(eventId: string) {
+  run(async () => {
+    await api("ui/event/" + eventId + "/retry", "POST");
+  });
+}
 function analyze() {
   run(async () => {
+    const fromSetup = tab.value === "Settings";
     const batch = camera.value ? [undefined] : [...files.value];
     const failures: string[] = [];
     let result: Shot | undefined;
@@ -471,7 +487,7 @@ function analyze() {
     }
     if (failures.length) throw Error(failures.join(" · "));
     close();
-    go("Events");
+    if (!fromSetup) go("Events");
     if (result && result.status !== "queued") detail(result);
     else notice.value = batch.length + " submitted for recognition.";
   });
@@ -576,7 +592,8 @@ function save() {
 <template>
   <header>
     <div class="wrap">
-      <strong><img :src="eyeIcon" alt="" width="32" height="32" /> Voluspa</strong
+      <strong
+        ><img :src="eyeIcon" alt="" width="32" height="32" /> Voluspa</strong
       ><small class="status"
         ><i :class="{ offline: !online }" />{{
           online ? "Engine online" : "Connecting"
@@ -668,7 +685,7 @@ function save() {
             :placeholder="
               tab === 'People'
                 ? 'Search names or tags'
-                : 'Search people, tags or cameras'
+                : 'Search people, tags, cameras or IDs'
             " /></label
         ><input
           v-if="tab !== 'People'"
@@ -698,6 +715,7 @@ function save() {
               <option value="dismissed">Visitors</option>
               <option value="empty">No faces</option>
               <option value="failed">Failed</option>
+              <option value="retrying">Retrying delivery</option>
             </select>
             <select v-model="personFilter" aria-label="Person">
               <option value="">All people</option>
@@ -911,7 +929,16 @@ function save() {
             <Check />Save changes
           </button>
         </form>
-        <CameraSetup :allowed="state.cameras" :load="() => api('ui/cameras')" />
+        <CameraSetup
+          :allowed="state.cameras"
+          :load="() => api('ui/cameras')"
+          @test="
+            (id) => {
+              camera = id;
+              open('scan');
+            }
+          "
+        />
         <section class="panel">
           <div class="row">
             <h2>Event storage</h2>
@@ -1123,6 +1150,13 @@ function save() {
       </div>
     </section>
     <form v-if="modal === 'scan'" @submit.prevent="analyze">
+      <p v-if="camera">
+        This saves a snapshot and sends a result to Home Assistant. It can
+        trigger automations.
+        <template v-if="state?.cloud"
+          >Detected face crops will be sent to AWS Rekognition.</template
+        >
+      </p>
       <label v-if="state?.cameras.length"
         >Source<select v-model="camera">
           <option value="">Upload photo</option>
@@ -1214,6 +1248,59 @@ function save() {
           boxes
         </button>
       </div>
+      <details
+        class="delivery"
+        v-if="shot.delivery"
+        :class="{ retrying: shot.delivery.status === 'retrying' }"
+      >
+        <summary>
+          Home Assistant ·
+          {{
+            {
+              processing: "Waiting for recognition",
+              pending: "Sending result",
+              retrying: "Retrying delivery",
+              delivered: "Result delivered",
+              local: "Local only",
+            }[shot.delivery.status]
+          }}
+        </summary>
+        <p v-if="shot.delivery.status === 'retrying'">
+          Voluspa will retry automatically. A repeated delivery uses the same
+          event ID.
+          <template v-if="shot.delivery.next_try">
+            Next attempt from
+            {{ new Date(shot.delivery.next_try * 1000).toLocaleTimeString() }}.
+          </template>
+          <button
+            v-if="
+              shot.delivery.next_try &&
+              shot.delivery.next_try * 1000 > Date.now()
+            "
+            :disabled="busy"
+            @click="retryDelivery(shot.event_id)"
+          >
+            Retry delivery now
+          </button>
+        </p>
+        <p v-if="shot.delivery.attempts">
+          Delivery attempts · {{ shot.delivery.attempts }}
+        </p>
+        <p>
+          Source <code>{{ shot.source }}</code>
+        </p>
+        <p>
+          Event ID <code>{{ shot.event_id }}</code>
+        </p>
+        <p>
+          Request ID <code>{{ shot.request_id }}</code>
+        </p>
+        <small
+          >Listen for <code>voluspa_result</code> in Developer Tools → Events
+          before triggering a snapshot. Delivery confirms receipt by Home
+          Assistant, not the outcome of an automation.</small
+        >
+      </details>
       <div class="faces">
         <button
           v-for="(f, i) in shot.faces"

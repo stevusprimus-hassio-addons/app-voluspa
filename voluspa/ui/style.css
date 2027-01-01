@@ -105,6 +105,23 @@ button.danger,
 .success {
   color: var(--brand);
 }
+.delivery {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.delivery summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.delivery.retrying summary {
+  color: var(--danger);
+}
+.delivery code {
+  user-select: all;
+}
 .wrap {
   max-width: 1160px;
   margin: auto;
