@@ -102,6 +102,28 @@ async def test(root):
             await hass.async_block_till_done()
             assert len(requests) == 1
             assert ("voluspa_" + event_id in notices) == (notify != "errors"), notices
+            if notify == "unknown":
+                # Exercise the actual defaults and motion overlap against Core's event bus.
+                started = asyncio.get_running_loop().time()
+                for request_id in ("motion", "overlap"):
+                    async with client.post(BASE + "/v1/sessions", json={
+                        "camera": "camera.front", "request_id": request_id
+                    }) as response:
+                        job = await response.json()
+                        if request_id == "motion":
+                            session = job["session_id"]
+                        assert job["session_id"] == session
+                        assert job["merged"] == (request_id == "overlap")
+                result = await asyncio.wait_for(results.get(), 40)
+                elapsed = asyncio.get_running_loop().time() - started
+                assert result["session_id"] == session and result["attempts"] == 10
+                assert result["outcome"] == "unknown" and result["selected_attempt"] == 1
+                assert len(requests) == 11 and elapsed >= 19.9
+                await hass.async_block_till_done()
+                assert results.empty() and "voluspa_" + session in notices
+                print(f"PASS: overlapping sessions, 10 attempts in {elapsed:.2f}s, one unknown", flush=True)
+                requests.clear()
+            before = len(requests)
             async with client.post(BASE + "/v1/references?name=Demo", data=frame) as response:
                 assert response.status == 201
             if "mode: single" in config:
@@ -113,7 +135,14 @@ async def test(root):
             assert result["faces"][0]["name"] == "Demo"
             await hass.async_block_till_done()
             assert ("voluspa_" + result["event_id"] in notices) == (notify == "faces")
-            assert len(requests) == 2
+            assert len(requests) == before + 1
+            async with client.post(BASE + "/v1/sessions", json={
+                "camera": "camera.front", "request_id": "known", "initial_delay": 0
+            }) as response:
+                session = (await response.json())["session_id"]
+            result = await asyncio.wait_for(results.get(), 10)
+            assert result["session_id"] == session and result["outcome"] == "recognized"
+            assert result["attempts"] == 1 and result["faces"][0]["name"] == "Demo"
             camera_online = False
             async with client.post(BASE + "/v1/recognize", params={
                 "camera": "camera.front", "request_id": "offline-test"

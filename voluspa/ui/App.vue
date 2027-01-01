@@ -42,6 +42,12 @@ type Face = {
 type Shot = {
   provider?: string;
   event_id: string;
+  session_id?: string;
+  attempts?: number;
+  max_attempts?: number;
+  selected_attempt?: number;
+  failed_attempts?: number;
+  expired?: boolean;
   request_id: string;
   delivery?: {
     status: "processing" | "pending" | "retrying" | "delivered" | "local";
@@ -824,6 +830,10 @@ function save() {
               <div class="row">
                 <strong>{{ source(e) }}</strong><small>{{ when(e) }}</small>
               </div>
+              <small v-if="e.session_id"
+                >Session · {{ e.attempts }} /
+                {{ e.max_attempts }} attempts</small
+              >
               <p>
                 {{
                   e.status !== "completed"
@@ -1212,6 +1222,16 @@ function save() {
         {{ source(shot) }} ·
         {{ shot.provider === "aws" ? "AWS Rekognition" : "Local SFace" }} ·
         {{ when(shot) }} · {{ shot.duration_ms || 0 }} ms
+      </p>
+      <p v-if="shot.session_id">
+        Session · {{ shot.attempts }} / {{ shot.max_attempts }} attempts
+        <span v-if="shot.selected_attempt">
+          · Photo from attempt {{ shot.selected_attempt }}</span
+        >
+        <span v-if="shot.failed_attempts">
+          · {{ shot.failed_attempts }} failed</span
+        >
+        <span v-if="shot.expired"> · Expired</span>
       </p>
       <div class="frame" v-if="shot.image">
         <img :src="img(shot)" alt="Event snapshot" /><template v-if="overlay">

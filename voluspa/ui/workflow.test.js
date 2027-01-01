@@ -44,6 +44,10 @@ test("camera tests require confirmation, preserve YAML and expose delivery retri
         {
           ...shot,
           event_id: "other",
+          session_id: "other",
+          attempts: 10,
+          max_attempts: 10,
+          selected_attempt: 3,
           request_id: "other",
           delivery: { status: "delivered", attempts: 1 },
         },
@@ -97,6 +101,11 @@ test("camera tests require confirmation, preserve YAML and expose delivery retri
     expect(w.get("pre").text()).toBe(yaml);
     await click("Events");
     expect(w.findAll(".card")).toHaveLength(2);
+    const session = w.findAll(".card")[1];
+    expect(session.text()).toContain("10 / 10 attempts");
+    await session.trigger("click");
+    expect(dialog.textContent).toContain("Photo from attempt 3");
+    await w.get("dialog").trigger("cancel");
     await w.get('select[aria-label="Result"]').setValue("retrying");
     expect(w.findAll(".card")).toHaveLength(1);
     const search = w.get("input[type=search]");
