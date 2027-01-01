@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Comparisons from "./Comparisons.vue";
+import CameraSetup from "./CameraSetup.vue";
 import eyeIcon from "./voluspa.svg";
 import { bytes, scoreColor, labelStyle } from "./review";
 import Tags from "./Tags.vue";
@@ -910,6 +911,7 @@ function save() {
             <Check />Save changes
           </button>
         </form>
+        <CameraSetup :allowed="state.cameras" :load="() => api('ui/cameras')" />
         <section class="panel">
           <div class="row">
             <h2>Event storage</h2>

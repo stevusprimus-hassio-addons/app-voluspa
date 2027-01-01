@@ -73,6 +73,36 @@ class API(unittest.TestCase):
             until(lambda: len(self.events) == 3)
             self.assertEqual(self.events[-1]["error"], "camera_timeout")
 
+    def test_camera_discovery(self):
+        requests = []
+        def core(request):
+            requests.append(request.url.path)
+            self.assertEqual(request.headers["Authorization"], "Bearer fake")
+            self.assertEqual(request.url.path, "/core/api/template")
+            self.assertIn("states.camera", json.loads(request.content)["template"])
+            if len(requests) == 1:
+                return httpx.Response(200, json=[["camera.yard", "camera.door"],
+                                                 ["binary_sensor.bell"], ["camera.yard"]])
+            if len(requests) == 2:
+                return httpx.Response(200, json=[["camera.door\nsecret"], [], []])
+            return httpx.Response(503, text="private core error")
+
+        with patch("voluspa.ingress.socket.gethostname", return_value="local-voluspa"), TestClient(
+            create_app(self.root, httpx.MockTransport(core)), client=("172.30.32.2", 1234)
+        ) as c:
+            until(lambda: c.get("/ready").is_success)
+            self.assertEqual(c.get("/ui/cameras").json(), {
+                "host": "local-voluspa", "cameras": ["camera.door", "camera.yard"],
+                "triggers": ["binary_sensor.bell"], "unavailable": ["camera.yard"]})
+            self.assertEqual(c.post("/v1/recognize?request_id=a&camera=camera.yard",
+                                    headers={"X-Voluspa": "1"}).status_code, 403)
+            for _ in range(2):
+                result = c.get("/ui/cameras")
+                self.assertEqual(result.status_code, 502)
+                self.assertNotIn("secret", result.text)
+                self.assertNotIn("private core error", result.text)
+            self.assertEqual(len(requests), 3)
+
     def test_invalid(self):
         with self.client() as c:
             until(lambda: c.get("/ready").is_success)
@@ -107,6 +137,7 @@ class API(unittest.TestCase):
     def test_ingress_boundary(self):
         with self.client() as c:
             self.assertEqual(c.get("/ui/state", headers={"X-Forwarded-For": "172.30.32.2"}).status_code, 403)
+            self.assertEqual(c.get("/ui/cameras").status_code, 403)
             self.assertEqual(c.get("/").status_code, 403)
         with TestClient(create_app(self.root), client=("172.30.32.2", 1234)) as c:
             until(lambda: c.get("/ready").is_success)

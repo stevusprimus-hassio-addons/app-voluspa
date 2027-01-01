@@ -1,12 +1,22 @@
 """Private management routes for the Home Assistant ingress proxy."""
 import json
+import re
+import socket
 from pathlib import Path
 
 import cv2
+import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
+
+# Ask Core for entity IDs only. Camera attributes can contain access tokens.
+CAMERA_TEMPLATE = """{{ [
+    states.camera | map(attribute='entity_id') | list,
+    states.binary_sensor | map(attribute='entity_id') | list,
+    states.camera | selectattr('state','eq','unavailable') | map(attribute='entity_id') | list
+] | to_json }}"""
 
 
 class Display(BaseModel):
@@ -45,6 +55,24 @@ def install(app: FastAPI, worker, ready, decode):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.get("/ui/cameras")
+    def cameras():
+        ready()
+        if not worker.client:
+            raise HTTPException(503, "Home Assistant is not connected")
+        try:
+            response = worker.client.post("template", json={"template": CAMERA_TEMPLATE})
+            cameras, triggers, unavailable = response.raise_for_status().json()
+            for ids, domain in ((cameras, "camera"), (triggers, "binary_sensor"), (unavailable, "camera")):
+                if not isinstance(ids, list) or not all(
+                    isinstance(item, str) and re.fullmatch(domain + r"\.[a-z0-9_]+", item) for item in ids
+                ):
+                    raise ValueError
+        except (httpx.HTTPError, ValueError, TypeError):
+            raise HTTPException(502, "Could not read cameras from Home Assistant") from None
+        return dict(host=socket.gethostname(), cameras=sorted(cameras),
+                    triggers=sorted(triggers), unavailable=unavailable)
 
     @app.get("/")
     def index():
