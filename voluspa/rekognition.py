@@ -52,6 +52,7 @@ class Rekognition:
         self.margin = settings.get("aws_margin", 2.) / 100
         self.client = None
         self.collection = None
+        self.search_count = 0
         self.index = {}
         self.aliases = {}
         self.rebuild_status = None
@@ -197,8 +198,10 @@ class Rekognition:
             raise CloudError("aws_gallery_not_synced")
         if not refs:
             return decide([], self.threshold, self.margin)
+        crop = face_jpeg(image, box)
+        self.search_count += 1
         response = self.client.search_faces_by_image(
-            CollectionId=self.collection, Image=face_jpeg(image, box),
+            CollectionId=self.collection, Image=crop,
             FaceMatchThreshold=0., MaxFaces=len(refs))
         scores = []
         for match in response["FaceMatches"]:

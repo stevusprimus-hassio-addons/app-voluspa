@@ -645,3 +645,61 @@ progress {
   max-width: min(100%, 178px);
   font-size: 12px;
 }
+
+.trial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.trial-head h2,
+.trial-head h3 {
+  margin: 0;
+}
+.trial-head select {
+  max-width: 100%;
+}
+.trial-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+  gap: 14px;
+  margin: 16px 0;
+}
+.trial-stats strong {
+  display: block;
+  font-size: 1.55rem;
+}
+.trial small {
+  color: var(--muted);
+}
+.trial-toggle {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.trial-toggle button[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--wash);
+  border-color: var(--brand);
+}
+.trial summary {
+  cursor: pointer;
+}
+.trial .trial-item {
+  display: flex;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.greetings {
+  margin: 10px 0;
+}
+.greetings label {
+  display: block;
+  margin: 10px 0;
+}
+.greetings input {
+  width: 100%;
+  display: block;
+  margin-top: 5px;
+}

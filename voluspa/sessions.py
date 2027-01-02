@@ -48,6 +48,9 @@ def advance(store, db, row, result, reports, data, score, started, expired):
     key = row["id"]
     state = json.loads(row["state"])
     best = state["best"]
+    # Preserve totals across retries, restarts and selection of an earlier frame.
+    if "aws_searches" in state:
+        state["aws_searches"] += result["aws_searches"]
     recognized = any(face["name"] for face in result["faces"])
     if not expired:
         state["attempts"] += 1
@@ -89,6 +92,11 @@ def advance(store, db, row, result, reports, data, score, started, expired):
     result.update(session_id=key, outcome=outcome, attempts=state["attempts"],
                   max_attempts=state["max_attempts"], failed_attempts=state["errors"],
                   expired=expired, elapsed_ms=round(1000 * (time.time() - row["created"])))
+    if "aws_searches" in state:
+        result["aws_searches"] = state["aws_searches"]
+    else:
+        # A session started before counters were introduced has an unknown total.
+        result.pop("aws_searches", None)
     if state.get("profile"):
         result["profile"] = state["profile"]
     if state.get("test"):
