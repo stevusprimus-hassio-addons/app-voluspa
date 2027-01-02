@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ShadowPreview from "./ShadowPreview.vue";
+import { defaults, live, preview, summarize } from "./shadow";
 import Comparisons from "./Comparisons.vue";
 import RecognitionProfiles, { type Profile } from "./RecognitionProfiles.vue";
 import CameraSetup from "./CameraSetup.vue";
@@ -66,6 +68,7 @@ type Shot = {
   faces: Face[];
   error?: string;
   duration_ms: number;
+  aws_searches?: number;
   image?: { width: number; height: number };
 };
 type Person = {
@@ -260,6 +263,51 @@ function cleanup() {
 }
 
 const events = computed(() => state.value?.events || []);
+const shadow = ref(false);
+const scope = ref("");
+const sessionEvents = computed(() => events.value.filter(live));
+const scopes = computed(() =>
+  Array.from(
+    new Set([
+      ...(state.value?.profiles || []).map((p) => p.profile),
+      ...sessionEvents.value.flatMap((s) => (s.profile ? [s.profile] : [])),
+    ]),
+  ).sort(),
+);
+const scoped = computed(() =>
+  sessionEvents.value.filter((s) => !scope.value || s.profile === scope.value),
+);
+const metrics = computed(() => summarize(scoped.value));
+const openings = computed(() =>
+  scoped.value.filter((s) => preview(s)?.openers.length),
+);
+const messages = ref({ ...defaults });
+const shadowKey = "voluspa.shadow.v1";
+onMounted(() => {
+  try {
+    shadow.value = localStorage.getItem(shadowKey) === "on";
+    messages.value.welcome =
+      localStorage.getItem(shadowKey + ".welcome") ?? defaults.welcome;
+    messages.value.visitor =
+      localStorage.getItem(shadowKey + ".visitor") ?? defaults.visitor;
+  } catch {
+    /* session only */
+  }
+});
+watch(
+  [shadow, messages],
+  ([value]) => {
+    try {
+      localStorage.setItem(shadowKey, value ? "on" : "off");
+      localStorage.setItem(shadowKey + ".welcome", messages.value.welcome);
+      localStorage.setItem(shadowKey + ".visitor", messages.value.visitor);
+    } catch {
+      /* session only */
+    }
+  },
+  { deep: true },
+);
+
 const unknown = computed(() =>
   events.value.reduce((n, e) => n + e.faces.filter(pending).length, 0),
 );
@@ -691,6 +739,115 @@ function save() {
             </div>
             <ArrowUpRight />
           </button>
+        </section>
+        <section class="panel trial">
+          <div class="trial-head">
+            <h2>Recognition sessions</h2>
+            <select
+              v-model="scope"
+              aria-label="Filter session statistics by profile"
+            >
+              <option value="">All profiles and cameras</option>
+              <option v-for="id in scopes" :key="id" :value="id">
+                {{ id }}
+              </option>
+            </select>
+          </div>
+          <p>
+            {{ metrics.total }} retained live sessions ·
+            {{ metrics.recognized }} recognized · {{ metrics.unknown }} unknown
+            · {{ metrics.empty }} no face · {{ metrics.failed }} failed or
+            expired
+          </p>
+          <div class="trial-stats">
+            <div>
+              Unknown rate<strong>{{ metrics.rate }}</strong
+              ><small>Of {{ metrics.withFaces }} sessions with faces</small>
+            </div>
+            <div>
+              Attempts to match<strong>{{ metrics.average }}</strong
+              ><small>Average for recognized sessions</small>
+            </div>
+            <div>
+              AWS searches<strong>{{
+                metrics.missing && metrics.missing === metrics.total
+                  ? "—"
+                  : metrics.searches
+              }}</strong>
+              <small>{{
+                metrics.missing
+                  ? metrics.missing + " older AWS sessions uncounted"
+                  : "All attempts, excluding SDK retries"
+              }}</small>
+            </div>
+          </div>
+          <div class="trial-head trial-toggle">
+            <div>
+              <h3>Shadow mode</h3>
+              <small
+                >Preview door, greeting and notification rules in session
+                details. No actions are sent.</small
+              >
+            </div>
+            <button
+              type="button"
+              :aria-pressed="shadow"
+              @click="shadow = !shadow"
+            >
+              <component :is="shadow ? Eye : EyeOff" />
+              {{ shadow ? "Preview on" : "Preview off" }}
+            </button>
+          </div>
+          <template v-if="shadow">
+            <p>
+              Would open · {{ metrics.doors }} &nbsp; Would greet ·
+              {{ metrics.greetings }} &nbsp; Would notify ·
+              {{ metrics.withFaces }}
+            </p>
+            <details class="greetings">
+              <summary>Greeting templates</summary>
+              <p>
+                Use {name} for the greeting name. Preview preferences are saved
+                in this browser.
+              </p>
+              <label
+                >Greet + DoorOpen<input
+                  v-model="messages.welcome"
+                  maxlength="240"
+                  :placeholder="defaults.welcome"
+              /></label>
+              <label
+                >Greet only<input
+                  v-model="messages.visitor"
+                  maxlength="240"
+                  :placeholder="defaults.visitor"
+              /></label>
+              <button @click="messages = { ...defaults }">
+                Reset greetings
+              </button>
+            </details>
+            <details v-if="openings.length">
+              <summary>
+                Review potential door openings ({{ openings.length }})
+              </summary>
+              <button
+                class="link trial-item"
+                v-for="s in openings"
+                :key="s.event_id"
+                @click="detail(s)"
+              >
+                {{ when(s) }} · {{ s.profile || source(s) }} ·
+                {{ preview(s)?.openers.join(", ") }} <ChevronRight />
+              </button>
+            </details>
+            <button
+              v-if="scoped.length"
+              class="link"
+              @click="detail(scoped[0]!)"
+            >
+              Review latest session <ChevronRight />
+            </button>
+          </template>
         </section>
         <div v-if="!state.people.length" class="intro">
           <ScanFace />
@@ -1312,6 +1469,7 @@ function save() {
           boxes
         </button>
       </div>
+      <ShadowPreview :messages="messages" v-if="shadow" :shot="shot" />
       <details
         class="delivery"
         v-if="shot.delivery"

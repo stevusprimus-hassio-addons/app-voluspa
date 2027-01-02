@@ -210,7 +210,7 @@ class Store:
                     raise HTTPException(409, "A test is already running on this camera")
                 if not existing:
                     key = self._enqueue(db, request, camera, None)
-                    state = dict(attempts=0, errors=0, interval=options.interval,
+                    state = dict(attempts=0, errors=0, aws_searches=0, interval=options.interval,
                                  max_attempts=options.max_attempts, best=None, profile=profile, test=test)
                     db.execute("INSERT INTO sessions VALUES(?,?,?)",
                                (key, time.time() + options.initial_delay, json.dumps(state)))

@@ -89,6 +89,21 @@ class Sessions(unittest.TestCase):
         self.assertEqual(len({j["event_id"] for j in jobs}), 2)
         self.assertEqual(sum(not j["merged"] for j in jobs), 2)
 
+    def test_counts_all_aws_searches_when_an_earlier_frame_wins(self):
+        key = self.store.start_session(self.opts.model_copy(update={"max_attempts": 3}))["event_id"]
+        self.worker.cloud = Mock(search_count=0)
+        def analyze(image):
+            self.worker.cloud.search_count += 2
+            return [face(80), face(40)], [{}, {}]
+        self.worker.analyze.side_effect = analyze
+        for _ in range(3):
+            with patch("time.time", return_value=self.store.get(key)["next_capture"]):
+                self.worker.process(self.store.next_job())
+            self.worker.cloud = Mock(search_count=0)
+        result = self.store.get(key)
+        self.assertEqual(result["selected_attempt"], 1)
+        self.assertEqual(result["aws_searches"], 6)
+
     def test_best_unknown_survives_restart_and_failure(self):
         key = self.store.start_session(self.opts.model_copy(update={"max_attempts": 4}))["event_id"]
         self.worker.snapshot.side_effect = [frame(1), frame(2), frame(3), httpx.ReadTimeout("offline")]

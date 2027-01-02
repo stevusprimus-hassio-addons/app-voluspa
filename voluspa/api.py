@@ -196,6 +196,8 @@ class Worker:
         result = dict(schema_version=1, provider="aws" if self.cloud else "local", event_id=row["id"], source=row["source"],
                       request_id=row["request_id"], created=row["created"], faces=[])
         started = time.time()
+        # Only the single capture worker performs cloud searches.
+        searches_before = self.cloud.search_count if self.cloud else 0
         session = row["state"] is not None
         expired = session and started > row["due"] + 30
         reports, data, score = [], None, 0.
@@ -227,6 +229,7 @@ class Worker:
         except Exception:
             LOG.exception("Inference failed")
             result.update(status="failed", error="inference_failed")
+        result["aws_searches"] = self.cloud.search_count - searches_before if self.cloud else 0
         result["duration_ms"] = round((time.monotonic() - start) * 1000)
         with self.store.db() as db:
             if session:

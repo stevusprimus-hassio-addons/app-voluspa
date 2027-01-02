@@ -38,6 +38,18 @@ class RekognitionTests(unittest.TestCase):
         with self.assertRaises(CloudError):
             make_client({})
 
+    def test_search_counter_counts_failed_requests_but_not_empty_gallery(self):
+        self.cloud.status = "synced"
+        self.cloud.collection = "voluspa-test"
+        box = dict(x=90, y=90, width=80, height=80)
+        self.cloud.search(self.blank, box, {})
+        self.assertEqual(self.cloud.search_count, 0)
+        self.cloud.index = {"a": "face1"}
+        self.stub.add_client_error("search_faces_by_image", "AccessDeniedException")
+        with self.assertRaises(self.client.exceptions.AccessDeniedException):
+            self.cloud.search(self.blank, box, {"a": ("first", 0)})
+        self.assertEqual(self.cloud.search_count, 1)
+
     def test_ambiguous_and_unknown(self):
         self.cloud.status = "synced"
         self.cloud.collection = "voluspa-test"

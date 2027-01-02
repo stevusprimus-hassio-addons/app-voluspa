@@ -7,7 +7,7 @@ COPY ui/ .
 RUN npm run build
 
 FROM ${BUILD_FROM}
-ARG BUILD_VERSION=0.6.6
+ARG BUILD_VERSION=0.6.7
 ARG BUILD_ARCH
 LABEL io.hass.type="app" io.hass.version="${BUILD_VERSION}" io.hass.arch="${BUILD_ARCH}" org.opencontainers.image.source="https://github.com/stevusprimus-hassio-addons/app-voluspa"
 WORKDIR /opt
